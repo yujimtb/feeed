@@ -2,6 +2,9 @@
 
 const TIMEOUT_MS = 10_000
 
+// 環境変数の前後の空白と BOM（U+FEFF）を取り除く
+export const clean = (v: string | undefined) => (v ?? '').replace(/\uFEFF/g, '').trim()
+
 export type WakeTarget = { account: string; owner: string; repo: string; number: number }
 
 export function parseTargets(spec: string): WakeTarget[] {

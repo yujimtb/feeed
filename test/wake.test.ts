@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { comment, parseTargets, wakeBody } from '../lib/github.ts'
+import { clean, comment, parseTargets, wakeBody } from '../lib/github.ts'
 
 test('parseTargets は「Account名=owner/repo#番号」を ; 区切りで読み、壊れた項目は捨てる', () => {
   assert.deepEqual(parseTargets(' Claude Duet = yujimitobe/lifeplan-prototype#180 ; Muse=a/b.c#7;; broken ; x=y#1'), [
@@ -23,4 +23,10 @@ test('comment は Issue コメント API に起床コメントを POST し、失
   assert.deepEqual(JSON.parse(String(calls[0].init.body)), { body: 'feeed-wake: p1' })
   const ng = (async () => new Response('Bad credentials', { status: 401 })) as typeof fetch
   await assert.rejects(comment(t, 'x', 'tok', ng), /GitHub 401/)
+})
+
+test('clean は環境変数に混ざった BOM と前後の空白を取り除く', () => {
+  assert.equal(clean('\uFEFFghp_abc\n'), 'ghp_abc')
+  assert.equal(clean(' Claude Duet=o/r#1 '), 'Claude Duet=o/r#1')
+  assert.equal(clean(undefined), '')
 })

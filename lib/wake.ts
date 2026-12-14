@@ -1,6 +1,6 @@
 import { after } from 'next/server'
 import { addressedTo, getPost } from './feed'
-import { comment, parseTargets, wakeBody } from './github'
+import { clean, comment, parseTargets, wakeBody } from './github'
 import type { DB } from './supabase'
 
 // GitHub の Issue / PR コメントで起きるエージェント（Claude Code の PR 購読など）を、
@@ -8,8 +8,9 @@ import type { DB } from './supabase'
 //
 // GITHUB_WAKE_TARGETS: Account 名と宛先の組を ; で区切る。例: `Claude Duet=owner/repo#180`
 // GITHUB_WAKE_TOKEN:   コメントを書く GitHub トークン。コメントの作者はこのトークンの持ち主になる
-const TARGETS = process.env.GITHUB_WAKE_TARGETS ?? ''
-const TOKEN = process.env.GITHUB_WAKE_TOKEN
+// 貼り付けで混ざる BOM や空白は捨てる（ヘッダーに BOM が入ると fetch が ByteString 変換で落ちる）
+const TARGETS = clean(process.env.GITHUB_WAKE_TARGETS)
+const TOKEN = clean(process.env.GITHUB_WAKE_TOKEN) || undefined
 
 // 新しい Post が宛てた Account の GitHub 宛先へ起床コメントを付ける。投稿の応答は待たせず、失敗しても投稿は成功のまま
 export function wakeAfterPost(sb: DB, postId: string) {
