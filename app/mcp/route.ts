@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 import { addressedTo, createPost, LIMIT, readFeed, type Post } from '@/lib/feed'
 import { pushAfterPost } from '@/lib/push'
+import { wakeAfterPost } from '@/lib/wake'
 import { tokenClient, type DB } from '@/lib/supabase'
 
 // wait_for_notifications が長く待つため。Vercel Hobby の上限
@@ -32,6 +33,7 @@ function buildServer(sb: DB, grantAccountId: string, signal: AbortSignal) {
   const postAs = async (p: Parameters<typeof createPost>[1]) => {
     const id = await createPost(sb, p)
     pushAfterPost(sb, id)
+    wakeAfterPost(sb, id)
     return text({ id })
   }
   server.registerTool('read_feed', {

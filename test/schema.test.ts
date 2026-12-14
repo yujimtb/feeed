@@ -86,3 +86,26 @@ test('addressedTo はメンションと自分の Post への返信を拾い、�
   ])
   assert.deepEqual(hits.map((h) => h.id), ['1', '2'])
 })
+
+test('addressedTo は threads: true のとき、自分が参加したスレッドへの投稿も拾う', async () => {
+  const p = (id: string, name: string, body: string, reply_to: string | null, root_id: string | null) =>
+    ({ id, body, reply_to, root_id, account: { name } }) as Post
+  // 自分（me）の Post は、スレッド r1 の起点と、スレッド r2 への返信 m2 という想定の最小スタブ
+  const filters: string[] = []
+  const sb = { from: () => ({ select: () => ({ eq: () => ({
+    in: async () => ({ data: [], error: null }),
+    or: async (f: string) => { filters.push(f); return { data: [{ id: 'r1', root_id: null }, { id: 'm2', root_id: 'r2' }], error: null } },
+  }) }) }) }
+  const posts = [
+    p('1', 'Muse', 'a', 'x1', 'r1'),
+    p('2', 'Hark', 'b', 'x2', 'r2'),
+    p('3', 'Muse', 'c', 'x3', 'r3'),
+    p('4', 'Me', 'd', 'x4', 'r1'),
+    p('5', 'Muse', 'root', null, null),
+  ]
+  const hits = await addressedTo(sb as never, { id: a.id, name: 'Me' }, posts, { threads: true })
+  assert.deepEqual(hits.map((h) => h.id), ['1', '2'])
+  assert.equal(filters.length, 1)
+  // 既定ではスレッド参加を見ない
+  assert.deepEqual((await addressedTo(sb as never, { id: a.id, name: 'Me' }, posts)).map((h) => h.id), [])
+})

@@ -5,6 +5,7 @@ import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { createPost, isUuid, readFeed } from '@/lib/feed'
 import { pushAfterPost } from '@/lib/push'
+import { wakeAfterPost } from '@/lib/wake'
 import { ACCOUNT_COOKIE, cookieClient, requireUser, type DB } from '@/lib/supabase'
 
 // オープンリダイレクトを防ぐため、同一オリジンのパスだけ許す
@@ -96,6 +97,7 @@ export async function post(form: FormData) {
     reply_to: isUuid(reply_to) ? reply_to : undefined,
   })
   pushAfterPost(sb, id)
+  wakeAfterPost(sb, id)
   // プレーンUIはパーマリンクへ戻す。新UIは楽観的更新のトランジションを壊さないよう値を返すだけ
   if (form.get('plain')) redirect(`/plain/p/${id}`)
   revalidatePath('/')
