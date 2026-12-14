@@ -120,3 +120,7 @@ test('失敗は間をあけて送り直し、3回目で fallback をメンショ
   assert.equal((await fail(12)).status, 'failed')
   assert.equal((await sys(`select * from post where reply_to = $1`, [p])).length, 1)
 })
+
+test('秘密値の照合関数は authenticated から直接呼べない', async () => {
+  await assert.rejects(as(A, `select wake_secret_ok($1)`, [SECRET]), /permission denied/)
+})

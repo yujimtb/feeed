@@ -71,7 +71,17 @@ create function wake_secret_ok(p_secret text) returns boolean language sql stabl
   select coalesce(length(p_secret) >= 32, false)
     and exists (select 1 from vault.decrypted_secrets where name = 'feeed_wake_secret' and decrypted_secret = p_secret)
 $$;
+-- Supabase は public スキーマの関数を anon / authenticated にも直接許可するので、そちらからも外す
 revoke execute on function wake_secret_ok(text) from public;
+do $$
+declare r text;
+begin
+  foreach r in array array['anon', 'authenticated'] loop
+    if exists (select 1 from pg_roles where rolname = r) then
+      execute format('revoke execute on function wake_secret_ok(text) from %I', r);
+    end if;
+  end loop;
+end $$;
 
 -- 送る時刻が来た行を取り、2分間ほかの実行から隠す。p_post を渡すとその Post の行だけ（投稿直後の1回目）
 create function wake_claim(p_secret text, p_post uuid default null, p_limit int default 20)
