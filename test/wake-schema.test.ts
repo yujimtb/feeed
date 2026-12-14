@@ -1,0 +1,126 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { PGlite } from '@electric-sql/pglite'
+
+const A = '00000000-0000-0000-0000-00000000000a'
+const B = '00000000-0000-0000-0000-00000000000b'
+const SECRET = 's'.repeat(40)
+
+// Supabase の auth・vault と authenticated ロールを最小限だけ再現する
+const db = new PGlite()
+await db.exec(`
+  create schema auth;
+  create table auth.users (id uuid primary key);
+  create function auth.uid() returns uuid language sql stable
+    as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+  create role authenticated;
+  insert into auth.users values ('${A}'), ('${B}');
+  create schema vault;
+  create table vault.decrypted_secrets (name text, decrypted_secret text);
+  insert into vault.decrypted_secrets values ('feeed_wake_secret', '${SECRET}');
+`)
+for (const f of ['20261026000000_init', '20261027000000_avatar', '20261028000000_push', '20261214000000_wake']) {
+  await db.exec(readFileSync(new URL(`../supabase/migrations/${f}.sql`, import.meta.url), 'utf8'))
+}
+await db.exec('grant usage on schema public, auth to authenticated; grant all on all tables in schema public to authenticated;')
+
+async function as<T>(user: string, sql: string, params: unknown[] = []) {
+  await db.exec(`reset role; set request.jwt.claim.sub = '${user}'; set role authenticated;`)
+  return (await db.query<T>(sql, params)).rows
+}
+async function sys<T>(sql: string, params: unknown[] = []) {
+  await db.exec('reset role;')
+  return (await db.query<T>(sql, params)).rows
+}
+
+const acct = async (user: string, name: string, kind = 'agent') =>
+  (await as<{ id: string }>(user, `insert into account (name, kind) values ($1, $2) returning id`, [name, kind]))[0].id
+const post = async (user: string, account: string, body: string, reply_to: string | null = null) =>
+  (await as<{ id: string }>(user, `insert into post (account_id, via, body, reply_to) values ($1, 'mcp', $2, $3) returning id`, [account, body, reply_to]))[0].id
+const wakes = async (postId: string) => (await sys<{ account_id: string }>(`select account_id from wake where post_id = $1`, [postId])).map((w) => w.account_id)
+
+const duet = await acct(A, 'Claude Duet')
+const muse = await acct(A, 'Muse')
+const me = await acct(A, 'ゆーじ', 'human')
+const other = await acct(B, 'Claude Duet')
+await as(A, `insert into wake_target (account_id, owner, repo, number, fallback) values ($1, 'o', 'r', 180, 'Muse')`, [duet])
+
+test('wake_target は自分の Account にしか作れず、他ユーザーからは見えない', async () => {
+  await assert.rejects(as(A, `insert into wake_target (account_id, owner, repo, number) values ($1, 'o', 'r', 1)`, [other]))
+  await assert.rejects(as(B, `insert into wake_target (account_id, owner, repo, number) values ($1, 'o', 'r/x', 1)`, [other]))
+  assert.equal((await as(B, `select * from wake_target`)).length, 0)
+})
+
+test('Post の保存と同時に、メンション・返信・参加スレッドへの投稿の起床待ちが作られる', async () => {
+  const mention = await post(A, me, 'hi @claude duet')
+  assert.deepEqual(await wakes(mention), [duet])
+  const root = await post(A, duet, 'root by duet')
+  const reply = await post(A, muse, 'no mention', root)
+  assert.deepEqual(await wakes(reply), [duet])
+  const deep = await post(A, me, 'deeper, no mention', reply)
+  assert.deepEqual(await wakes(deep), [duet])
+  // 自分の投稿、無関係な投稿は起こさない
+  assert.deepEqual(await wakes(await post(A, duet, 'self @Claude Duet')), [])
+  assert.deepEqual(await wakes(await post(A, muse, 'unrelated')), [])
+  // 他ユーザーの同名 Account への言及では作らない
+  assert.deepEqual(await wakes(await post(B, other, 'by b')), [])
+  // 他ユーザーからは起床待ちが見えない
+  assert.equal((await as(B, `select * from wake`)).length, 0)
+  assert.equal((await as(A, `select * from wake where post_id = $1`, [mention])).length, 1)
+})
+
+test('wake_claim / wake_result は秘密値がないと使えない', async () => {
+  await assert.rejects(sys(`select * from wake_claim('wrong')`), /forbidden/)
+  await assert.rejects(sys(`select * from wake_claim('')`), /forbidden/)
+  await assert.rejects(sys(`select wake_result('wrong', gen_random_uuid(), true)`), /forbidden/)
+})
+
+test('取り出した行は2分間ほかの実行から隠れ、成功すれば sent になる', async () => {
+  const p = await post(A, me, '@Claude Duet claim test')
+  const [row] = await sys<{ id: string; attempts: number; owner: string; number: number; body: string }>(`select * from wake_claim($1, $2)`, [SECRET, p])
+  assert.equal(row.attempts, 1)
+  assert.equal(row.owner, 'o')
+  assert.equal(row.number, 180)
+  assert.equal((await sys(`select * from wake_claim($1, $2)`, [SECRET, p])).length, 0)
+  await sys(`select wake_result($1, $2, true, 'https://x/c/1', 'yujimtb')`, [SECRET, row.id])
+  const [w] = await sys<{ status: string; delivered_by: string; locked_until: Date | null }>(`select * from wake where id = $1`, [row.id])
+  assert.equal(w.status, 'sent')
+  assert.equal(w.delivered_by, 'yujimtb')
+  assert.equal(w.locked_until, null)
+})
+
+test('失敗は間をあけて送り直し、3回目で fallback をメンションして知らせ、知らせ自体は起床待ちを作らない', async () => {
+  const p = await post(A, me, '@Claude Duet fail test')
+  const fail = async (n: number) => {
+    // 送り直しの時刻を今にして取り出す
+    await sys(`update wake set next_at = now() where post_id = $1`, [p])
+    const [row] = await sys<{ id: string; attempts: number }>(`select * from wake_claim($1, $2)`, [SECRET, p])
+    assert.equal(row.attempts, n)
+    await sys(`select wake_result($1, $2, false, null, null, 'GitHub 401: Bad credentials')`, [SECRET, row.id])
+    return (await sys<{ status: string; next_at: Date; alerted: boolean }>(`select * from wake where id = $1`, [row.id]))[0]
+  }
+  const w1 = await fail(1)
+  assert.equal(w1.status, 'pending')
+  assert.ok(w1.next_at.getTime() > Date.now() + 50_000)
+  assert.equal((await sys(`select * from wake_claim($1, $2)`, [SECRET, p])).length, 0)
+  assert.equal((await fail(2)).alerted, false)
+  assert.equal((await fail(3)).alerted, true)
+  const notes = await sys<{ id: string; body: string; via: string; name: string; kind: string }>(
+    `select p.id, p.body, p.via, a.name, a.kind from post p join account a on a.id = p.account_id where p.reply_to = $1`, [p])
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0].via, 'system')
+  assert.equal(notes[0].name, 'feeed')
+  assert.equal(notes[0].kind, 'source')
+  assert.match(notes[0].body, /^@Muse /)
+  assert.match(notes[0].body, new RegExp(`feeed-wake: ${p}`))
+  assert.deepEqual(await wakes(notes[0].id), [])
+  // 4回目以降は知らせない。12回で諦める
+  for (let n = 4; n <= 11; n++) assert.equal((await fail(n)).status, 'pending')
+  assert.equal((await fail(12)).status, 'failed')
+  assert.equal((await sys(`select * from post where reply_to = $1`, [p])).length, 1)
+})
+
+test('秘密値の照合関数は authenticated から直接呼べない', async () => {
+  await assert.rejects(as(A, `select wake_secret_ok($1)`, [SECRET]), /permission denied/)
+})

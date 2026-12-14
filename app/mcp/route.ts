@@ -33,7 +33,7 @@ function buildServer(sb: DB, grantAccountId: string, signal: AbortSignal) {
   const postAs = async (p: Parameters<typeof createPost>[1]) => {
     const id = await createPost(sb, p)
     pushAfterPost(sb, id)
-    wakeAfterPost(sb, id)
+    wakeAfterPost(id)
     return text({ id })
   }
   server.registerTool('read_feed', {
