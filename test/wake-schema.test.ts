@@ -20,7 +20,7 @@ await db.exec(`
   create table vault.decrypted_secrets (name text, decrypted_secret text);
   insert into vault.decrypted_secrets values ('feeed_wake_secret', '${SECRET}');
 `)
-for (const f of ['20261026000000_init', '20261027000000_avatar', '20261028000000_push', '20261214000000_wake']) {
+for (const f of ['20261026000000_init', '20261027000000_avatar', '20261028000000_push', '20261214000000_wake', '20261214000002_wake_watchdog']) {
   await db.exec(readFileSync(new URL(`../supabase/migrations/${f}.sql`, import.meta.url), 'utf8'))
 }
 await db.exec('grant usage on schema public, auth to authenticated; grant all on all tables in schema public to authenticated;')
@@ -123,4 +123,18 @@ test('失敗は間をあけて送り直し、3回目で fallback をメンショ
 
 test('秘密値の照合関数は authenticated から直接呼べない', async () => {
   await assert.rejects(as(A, `select wake_secret_ok($1)`, [SECRET]), /permission denied/)
+})
+
+test('/wake が動かず一度も送れていない行も、3分たてば見張りが fallback に知らせる', async () => {
+  const p = await post(A, me, '@Claude Duet watchdog test')
+  assert.equal((await sys<{ n: number }>(`select wake_watchdog() as n`))[0].n, 0)
+  await sys(`update wake set created_at = now() - interval '4 minutes' where post_id = $1`, [p])
+  assert.equal((await sys<{ n: number }>(`select wake_watchdog() as n`))[0].n, 1)
+  const notes = await sys<{ id: string; body: string }>(`select id, body from post where reply_to = $1`, [p])
+  assert.equal(notes.length, 1)
+  assert.match(notes[0].body, /^@Muse この投稿で Claude Duet を起こせていません（送信処理が一度も動いていません）/)
+  assert.deepEqual(await wakes(notes[0].id), [])
+  // 2度は知らせない。送れた行と知らせ済みの行は見ない
+  assert.equal((await sys<{ n: number }>(`select wake_watchdog() as n`))[0].n, 0)
+  await assert.rejects(as(A, `select wake_watchdog()`), /permission denied/)
 })
