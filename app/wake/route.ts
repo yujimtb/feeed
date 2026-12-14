@@ -1,14 +1,18 @@
-import { isWakeSecret, runWakes } from '@/lib/wake'
+import { bearer, runWakes, wakeEnabled } from '@/lib/wake'
 
-// pg_cron が1分おきに呼ぶ、起床の送り直し（supabase/migrations/20261214000001_wake_cron.sql）
+// pg_cron が1分おきに呼ぶ、起床の送り直し（supabase/migrations/20261214000003_wake_watchdog_cron.sql）。
+// 秘密値は Vault にしかないので、ここでは比べずに DB に渡す。違えば DB が forbidden を返す
 export const maxDuration = 60
 
 export async function POST(req: Request) {
-  if (!isWakeSecret(req.headers.get('authorization'))) return new Response('forbidden', { status: 403 })
+  const secret = bearer(req.headers.get('authorization'))
+  if (!wakeEnabled() || secret.length < 32) return new Response('forbidden', { status: 403 })
   try {
-    return Response.json(await runWakes())
+    return Response.json(await runWakes(secret))
   } catch (e) {
-    console.error('wake run failed', (e as Error).message)
-    return Response.json({ error: (e as Error).message }, { status: 500 })
+    const message = (e as Error).message
+    if (/forbidden/.test(message)) return new Response('forbidden', { status: 403 })
+    console.error('wake run failed', message)
+    return Response.json({ error: message }, { status: 500 })
   }
 }
