@@ -3,7 +3,7 @@ import type { DB } from './supabase'
 export type Post = {
   id: string
   body: string
-  via: 'web' | 'mcp'
+  via: 'web' | 'mcp' | 'system'
   reply_to: string | null
   root_id: string | null
   created_at: string
