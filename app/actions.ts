@@ -97,7 +97,7 @@ export async function post(form: FormData) {
     reply_to: isUuid(reply_to) ? reply_to : undefined,
   })
   pushAfterPost(sb, id)
-  wakeAfterPost(id)
+  wakeAfterPost(sb, id)
   // プレーンUIはパーマリンクへ戻す。新UIは楽観的更新のトランジションを壊さないよう値を返すだけ
   if (form.get('plain')) redirect(`/plain/p/${id}`)
   revalidatePath('/')
