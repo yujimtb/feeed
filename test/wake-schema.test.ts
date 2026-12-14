@@ -18,9 +18,12 @@ await db.exec(`
   insert into auth.users values ('${A}'), ('${B}');
   create schema vault;
   create table vault.decrypted_secrets (name text, decrypted_secret text);
-  insert into vault.decrypted_secrets values ('feeed_wake_secret', '${SECRET}');
+  -- 本番と同じく、貼り付けで先頭に BOM が付いた値を入れておく
+  insert into vault.decrypted_secrets values ('feeed_wake_secret', '\uFEFF${SECRET}\n');
+  create schema cron;
+  create function cron.schedule(n text, s text, c text) returns bigint language sql as $$ select 1::bigint $$;
 `)
-for (const f of ['20261026000000_init', '20261027000000_avatar', '20261028000000_push', '20261214000000_wake', '20261214000002_wake_single_secret']) {
+for (const f of ['20261026000000_init', '20261027000000_avatar', '20261028000000_push', '20261214000000_wake', '20261214000002_wake_single_secret', '20261214000004_wake_bom']) {
   await db.exec(readFileSync(new URL(`../supabase/migrations/${f}.sql`, import.meta.url), 'utf8'))
 }
 await db.exec('grant usage on schema public, auth to authenticated; grant all on all tables in schema public to authenticated;')
@@ -72,7 +75,7 @@ test('Post の保存と同時に、メンション・返信・参加スレッド
 
 type Claimed = { id: string; lease: string; attempts: number; owner: string; number: number; body: string; post_id: string }
 
-test('wake_claim は Vault の秘密値でしか使えず、前後の空白は無視する', async () => {
+test('wake_claim は Vault の秘密値でしか使えず、前後の空白・改行・BOM は無視する', async () => {
   await assert.rejects(sys(`select * from wake_claim('wrong')`), /forbidden/)
   await assert.rejects(sys(`select * from wake_claim('')`), /forbidden/)
   await assert.rejects(sys(`select * from wake_claim($1)`, ['t'.repeat(40)]), /forbidden/)
