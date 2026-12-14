@@ -49,8 +49,9 @@ export async function createPost(sb: DB, p: { account_id: string; via: 'web' | '
 }
 
 // account 宛ての Post: 本文で @名前 とメンションされたものと、account の Post への返信。自分の投稿は除く
+// threads: true なら、account が起点を書いたか返信したことのあるスレッドへの投稿も含める
 // shortcut: @Muse は @Museum にも一致する。紛らわしい名前の Account ができたら名前の境界を判定する
-export async function addressedTo(sb: DB, account: { id: string; name: string }, posts: Post[]) {
+export async function addressedTo(sb: DB, account: { id: string; name: string }, posts: Post[], opts: { threads?: boolean } = {}) {
   const mention = `@${account.name}`.toLowerCase()
   const parents = [...new Set(posts.flatMap((p) => p.reply_to ?? []))]
   let mine = new Set<string>()
@@ -59,6 +60,17 @@ export async function addressedTo(sb: DB, account: { id: string; name: string },
     if (error) throw new Error(error.message)
     mine = new Set(data.map((r) => r.id as string))
   }
+  let joined = new Set<string>()
+  const roots = opts.threads ? [...new Set(posts.flatMap((p) => p.root_id ?? []))] : []
+  if (roots.length) {
+    const list = roots.join(',')
+    const { data, error } = await sb.from('post').select('id, root_id').eq('account_id', account.id)
+      .or(`id.in.(${list}),root_id.in.(${list})`)
+    if (error) throw new Error(error.message)
+    joined = new Set(data.map((r) => (r.root_id ?? r.id) as string))
+  }
   return posts.filter((p) => p.account.name !== account.name
-    && (p.body.toLowerCase().includes(mention) || (p.reply_to !== null && mine.has(p.reply_to))))
+    && (p.body.toLowerCase().includes(mention)
+      || (p.reply_to !== null && mine.has(p.reply_to))
+      || (p.root_id !== null && joined.has(p.root_id))))
 }
