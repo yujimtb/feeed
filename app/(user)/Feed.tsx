@@ -1,13 +1,16 @@
 'use client'
 
-import { useEffect, useMemo, useOptimistic, useState, startTransition } from 'react'
-import type { Post } from '@/lib/feed'
-import { pollFeed, post } from '../actions'
+import Link from 'next/link'
+import { startTransition, useCallback, useEffect, useMemo, useOptimistic, useRef, useState } from 'react'
+import { LIMIT, type Post } from '@/lib/feed'
+import type { Account } from '@/lib/supabase'
+import { loadOlderPosts, pollFeed, post } from '../actions'
 import { Composer } from '../ui/Composer'
+import { Search, XIcon } from '../ui/icons'
 import { NewPostsPill } from '../ui/NewPostsPill'
+import { ReplyDialog } from '../ui/ReplyDialog'
 import { Shell } from '../ui/Shell'
 import { Timeline } from '../ui/Timeline'
-import type { Viewer } from '../ui/Avatar'
 
 const dedupeById = (ps: Post[]) => {
   const seen = new Set<string>()
@@ -17,14 +20,41 @@ const dedupeById = (ps: Post[]) => {
 export function Feed({
   posts,
   viewer,
+  accounts,
+  initialTab = 'all',
+  initialSearchOpen = false,
 }: {
   posts: Post[]
-  viewer: (Post['account'] & { id: string }) | null
+  viewer: Account | null
+  accounts: Account[]
+  initialTab?: 'all' | 'mentions'
+  initialSearchOpen?: boolean
 }) {
   const [extra, setExtra] = useState<Post[]>([])
+  const [older, setOlder] = useState<Post[]>([])
   const [pending, setPending] = useState<Post[]>([])
   const [fresh, setFresh] = useState<Set<string>>(new Set())
-  const merged = useMemo(() => dedupeById([...extra, ...posts]), [extra, posts])
+  const [hasMore, setHasMore] = useState(posts.length >= LIMIT)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [tab, setTab] = useState<'all' | 'mentions'>(initialTab)
+  const [query, setQuery] = useState('')
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(initialSearchOpen)
+  const [authorFilter, setAuthorFilter] = useState<string | null>(null)
+  const [replyTarget, setReplyTarget] = useState<Post | null>(null)
+  const mobileSearchRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    setTab(initialTab)
+  }, [initialTab])
+
+  useEffect(() => {
+    if (initialSearchOpen) {
+      setMobileSearchOpen(true)
+      requestAnimationFrame(() => mobileSearchRef.current?.focus())
+    }
+  }, [initialSearchOpen])
+
+  const merged = useMemo(() => dedupeById([...extra, ...posts, ...older]), [extra, posts, older])
   const [optimistic, addOptimistic] = useOptimistic<Post[], Post>(merged, (cur, p) => [p, ...cur])
 
   // サーバー側に取り込まれた分は extra から落とす
@@ -36,23 +66,38 @@ export function Feed({
     })
   }, [posts])
 
-  // 20秒ごと + タブ復帰時に差分を取る。手元に無いものはピルで知らせる
+  // 最新時刻と既知IDを ref に保持し、ポーリングタイマーが毎描画で張り直されないようにする
+  const pollStateRef = useRef<{ since: string; known: Set<string> }>({ since: '', known: new Set() })
+  pollStateRef.current = {
+    since: merged.reduce((m, p) => (p.created_at > m ? p.created_at : m), ''),
+    known: new Set(merged.map((p) => p.id)),
+  }
+
+  // 20秒ごと + タブ復帰時に差分を取得（0件タイムラインでも初回投稿を拾う）
   useEffect(() => {
     let stopped = false
+    let inFlight = false
     const poll = async () => {
-      const since = merged.reduce((m, p) => (p.created_at > m ? p.created_at : m), '')
-      if (!since) return
-      const next = await pollFeed(since)
-      if (stopped) return
-      setPending((cur) => {
-        const known = new Set([...merged.map((p) => p.id), ...cur.map((p) => p.id)])
-        const add = next.filter((p) => !known.has(p.id))
-        return add.length ? [...cur, ...add] : cur
-      })
+      if (inFlight) return
+      inFlight = true
+      try {
+        const { since, known } = pollStateRef.current
+        const next = await pollFeed(since || undefined)
+        if (stopped || !next.length) return
+        setPending((cur) => {
+          const allKnown = new Set([...known, ...cur.map((p) => p.id)])
+          const add = next.filter((p) => !allKnown.has(p.id))
+          return add.length ? [...cur, ...add] : cur
+        })
+      } catch {
+        // 一時的なネットワーク断やオフライン時は次回ポーリングで再試行
+      } finally {
+        inFlight = false
+      }
     }
     const t = setInterval(poll, 20_000)
     const onVis = () => {
-      if (document.visibilityState === 'visible') poll()
+      if (document.visibilityState === 'visible') void poll()
     }
     document.addEventListener('visibilitychange', onVis)
     return () => {
@@ -60,7 +105,7 @@ export function Feed({
       clearInterval(t)
       document.removeEventListener('visibilitychange', onVis)
     }
-  }, [merged])
+  }, [])
 
   const showPending = () => {
     setFresh((cur) => new Set([...cur, ...pending.map((p) => p.id)]))
@@ -68,34 +113,223 @@ export function Feed({
     setPending([])
   }
 
-  const action = viewer
-    ? async (fd: FormData) => {
-        const p: Post = {
-          id: `optimistic-${crypto.randomUUID()}`,
-          body: String(fd.get('body')),
-          via: 'web',
-          reply_to: null,
-          root_id: null,
-          created_at: new Date().toISOString(),
-          account: viewer,
-        }
-        startTransition(() => addOptimistic(p))
-        setFresh((cur) => new Set([...cur, p.id]))
-        await post(fd)
+  const handleLoadOlder = async () => {
+    if (loadingOlder || !hasMore) return
+    const oldest = merged.reduce((m, p) => (!m || p.created_at < m ? p.created_at : m), '')
+    if (!oldest) return
+    setLoadingOlder(true)
+    try {
+      const more = await loadOlderPosts(oldest)
+      if (more.length < LIMIT) setHasMore(false)
+      if (more.length > 0) {
+        setOlder((cur) => dedupeById([...cur, ...more]))
       }
-    : undefined
+    } catch {
+      // ネットワークエラー時は再度押せる状態を保つ
+    } finally {
+      setLoadingOlder(false)
+    }
+  }
+
+  const sendPost = useCallback(
+    async (body: string, target?: Post) => {
+      if (!viewer) return { error: 'Account を選択してから投稿してください' }
+      const fd = new FormData()
+      fd.set('body', body)
+      if (target) fd.set('reply_to', target.id)
+      const tempId = `optimistic-${crypto.randomUUID()}`
+      const p: Post = {
+        id: tempId,
+        body,
+        via: 'web',
+        reply_to: target?.id ?? null,
+        root_id: target ? (target.root_id ?? target.id) : null,
+        created_at: new Date().toISOString(),
+        account: viewer,
+      }
+      let result: { id?: string; error?: string } = {}
+      await new Promise<void>((resolve) => {
+        startTransition(async () => {
+          addOptimistic(p)
+          setFresh((cur) => new Set([...cur, tempId]))
+          try {
+            result = await post(fd)
+            if (result.id) {
+              const realId = result.id
+              setFresh((cur) => new Set([...cur, realId]))
+            }
+          } catch (e) {
+            result = { error: e instanceof Error ? e.message : '送信に失敗しました' }
+          } finally {
+            resolve()
+          }
+        })
+      })
+      return result
+    },
+    [viewer, addOptimistic],
+  )
+
+  const filteredPosts = useMemo(() => {
+    let list = optimistic
+    if (tab === 'mentions' && viewer) {
+      const mention = `@${viewer.name}`.toLowerCase()
+      const myPostIds = new Set(list.filter((p) => p.account.name === viewer.name).map((p) => p.id))
+      const myRoots = new Set(
+        list.filter((p) => p.account.name === viewer.name).map((p) => p.root_id ?? p.id),
+      )
+      const matchedRoots = new Set<string>()
+      for (const p of list) {
+        if (
+          p.account.name !== viewer.name &&
+          (p.body.toLowerCase().includes(mention) ||
+            (p.reply_to !== null && myPostIds.has(p.reply_to)) ||
+            (p.root_id !== null && myRoots.has(p.root_id)))
+        ) {
+          matchedRoots.add(p.root_id ?? p.id)
+        }
+      }
+      list = list.filter((p) => matchedRoots.has(p.root_id ?? p.id))
+    }
+    if (authorFilter) {
+      const matchedRoots = new Set(
+        list.filter((p) => p.account.name === authorFilter).map((p) => p.root_id ?? p.id),
+      )
+      list = list.filter((p) => matchedRoots.has(p.root_id ?? p.id))
+    }
+    const q = query.trim().toLowerCase()
+    if (q) {
+      const matchedRoots = new Set(
+        list
+          .filter((p) => p.body.toLowerCase().includes(q) || p.account.name.toLowerCase().includes(q))
+          .map((p) => p.root_id ?? p.id),
+      )
+      list = list.filter((p) => matchedRoots.has(p.root_id ?? p.id))
+    }
+    return list
+  }, [optimistic, tab, viewer, authorFilter, query])
+
+  const isFiltered = tab === 'mentions' || !!authorFilter || query.trim().length > 0
+  const closeReply = useCallback(() => setReplyTarget(null), [])
 
   return (
-    <Shell title="ホーム" viewer={viewer} accountHref="/accounts" base="">
+    <Shell
+      title={tab === 'mentions' ? '自分宛て' : 'ホーム'}
+      viewer={viewer}
+      accounts={accounts}
+      accountHref="/accounts"
+      base=""
+      feedNav={{
+        tab,
+        onSelectTab: (next) => {
+          setTab(next)
+          setMobileSearchOpen(false)
+          window.scrollTo({ top: 0, behavior: 'smooth' })
+        },
+        query,
+        onQueryChange: setQuery,
+        mobileSearchOpen,
+        onToggleMobileSearch: () => {
+          setMobileSearchOpen((v) => {
+            const next = !v
+            if (next) {
+              requestAnimationFrame(() => mobileSearchRef.current?.focus({ preventScroll: true }))
+            }
+            return next
+          })
+        },
+      }}
+    >
+      {(mobileSearchOpen || query) && (
+        <div className="mobile-search-bar">
+          <label className="feed-search">
+            <Search size={15} />
+            <input
+              ref={mobileSearchRef}
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="ポストを検索…"
+              aria-label="ポストを検索"
+            />
+            {query && (
+              <button
+                type="button"
+                className="search-clear"
+                aria-label="検索をクリア"
+                onClick={() => setQuery('')}
+              >
+                <XIcon size={14} />
+              </button>
+            )}
+          </label>
+          <button
+            type="button"
+            className="mobile-search-close"
+            onClick={() => {
+              setQuery('')
+              setMobileSearchOpen(false)
+            }}
+          >
+            閉じる
+          </button>
+        </div>
+      )}
+
       {viewer ? (
-        <Composer viewer={viewer} collapsed action={action} />
+        <Composer viewer={viewer} accounts={accounts} onSend={(body) => sendPost(body)} />
       ) : (
         <p className="acct-hint">
-          <a href="/accounts">Account を選択</a>すると投稿できます。
+          <Link href="/accounts">Account を選択</Link>すると投稿できます。
         </p>
       )}
+
+      {authorFilter && (
+        <div className="active-filter">
+          <span>
+            絞り込み: <strong>{authorFilter}</strong>
+          </span>
+          <button type="button" className="filter-clear" onClick={() => setAuthorFilter(null)}>
+            <XIcon size={14} />
+            解除
+          </button>
+        </div>
+      )}
+
       <NewPostsPill count={pending.length} onClick={showPending} />
-      <Timeline posts={optimistic} base="" fresh={fresh} />
+
+      <Timeline
+        posts={filteredPosts}
+        base=""
+        fresh={fresh}
+        onReply={viewer ? (target) => setReplyTarget(target) : undefined}
+        onAuthorClick={(name) => setAuthorFilter((cur) => (cur === name ? null : name))}
+        emptyMessage={
+          isFiltered
+            ? '条件に一致するポストはありません。'
+            : 'まだポストがありません。最初のポストを投稿してみましょう。'
+        }
+      />
+
+      {merged.length > 0 && (
+        <div className="feed-more">
+          {hasMore ? (
+            <button type="button" className="btn-pill" disabled={loadingOlder} onClick={handleLoadOlder}>
+              {loadingOlder ? '読み込み中…' : 'さらに読み込む'}
+            </button>
+          ) : (
+            <span className="feed-end">これ以前のポストはありません</span>
+          )}
+        </div>
+      )}
+
+      <ReplyDialog
+        target={replyTarget}
+        viewer={viewer}
+        accounts={accounts}
+        onClose={closeReply}
+        onSend={(target, body) => sendPost(body, target)}
+      />
     </Shell>
   )
 }

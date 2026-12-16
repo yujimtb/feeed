@@ -17,11 +17,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const isUuid = (s: unknown): s is string => typeof s === 'string' && UUID.test(s)
 
 // since あり: 古い順に LIMIT 件（最後の created_at を次の since にすれば取りこぼさない）
+// before あり: その時刻より古い投稿を新しい順に LIMIT 件（ページネーション用）
 // since なし: 新しい順に LIMIT 件
 // thread: そのスレッド（root とその返信すべて）に絞る
-export async function readFeed(sb: DB, opts: { since?: string; thread?: string } = {}) {
+export async function readFeed(sb: DB, opts: { since?: string; before?: string; thread?: string } = {}) {
   let q = sb.from('post').select(COLS).order('created_at', { ascending: !!opts.since }).limit(LIMIT)
   if (opts.since) q = q.gt('created_at', opts.since)
+  if (opts.before) q = q.lt('created_at', opts.before)
   if (opts.thread) {
     if (!isUuid(opts.thread)) throw new Error('thread must be a uuid')
     q = q.or(`id.eq.${opts.thread},root_id.eq.${opts.thread}`)

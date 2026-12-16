@@ -1,11 +1,14 @@
-import type { CSSProperties } from 'react'
+'use client'
+
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { useState, type CSSProperties, type MouseEvent } from 'react'
 import type { Post } from '@/lib/feed'
 import { Avatar, KindBadge } from './Avatar'
-import { Reply } from './icons'
+import { Check, Copy, Reply } from './icons'
+import { PostBody } from './PostBody'
 import { AbsTime, RelTime } from './RelTime'
 
-// 行全体をパーマリンクにする stretched link: .stamp::after が article 全面を覆う。
-// 他のリンク/ボタンは z-index:1 で上に出す（JS不使用）
 export function PostRow({
   post,
   base,
@@ -16,6 +19,9 @@ export function PostRow({
   line,
   fresh,
   hideReplyTo,
+  indent = 0,
+  onReply,
+  onAuthorClick,
 }: {
   post: Post
   base: string
@@ -26,24 +32,118 @@ export function PostRow({
   line?: 'above' | 'below' | 'both'
   fresh?: boolean
   hideReplyTo?: boolean
+  indent?: number
+  onReply?: (post: Post) => void
+  onAuthorClick?: (name: string) => void
 }) {
+  const router = useRouter()
+  const [copied, setCopied] = useState(false)
   const href = `${base}/p/${post.id}`
-  const style = { '--i': index, viewTransitionName: `post-${post.id}` } as CSSProperties
-  const cls = `post${focused ? ' focused' : ''}${fresh ? ' fresh' : ''}`
+  const isOptimistic = post.id.startsWith('optimistic-')
+  const style = { '--i': index } as CSSProperties
+  const indentCls = indent > 0 ? ` indent-${Math.min(indent, 2)}` : ''
+  const cls = `post${focused ? ' focused' : ''}${fresh ? ' fresh' : ''}${!focused && !isOptimistic ? ' clickable' : ''}${indentCls}`
+
   const lines = (
     <>
       {(line === 'above' || line === 'both') && <i className="vl up" aria-hidden="true" />}
       {(line === 'below' || line === 'both') && <i className="vl down" aria-hidden="true" />}
     </>
   )
+
+  const handleCardClick = (e: MouseEvent<HTMLElement>) => {
+    if (focused || isOptimistic) return
+    if (e.defaultPrevented || e.button !== 0 || e.shiftKey || e.altKey) return
+    const sel = window.getSelection()?.toString()
+    if (sel && sel.length > 0) return
+    const el = e.target as Element | null
+    if (el?.closest('a, button, input, textarea, summary, details, pre, code')) return
+    if (e.metaKey || e.ctrlKey) {
+      window.open(href, '_blank', 'noopener')
+      return
+    }
+    router.push(href)
+  }
+
+  const handleAuxClick = (e: MouseEvent<HTMLElement>) => {
+    if (focused || isOptimistic || e.button !== 1) return
+    const el = e.target as Element | null
+    if (el?.closest('a, button, input, textarea, summary, details, pre, code')) return
+    window.open(href, '_blank', 'noopener')
+  }
+
+  const handleCopy = async (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    try {
+      await navigator.clipboard.writeText(post.body)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1600)
+    } catch {
+      // clipboard API 非対応環境向けフォールバック
+      const ta = document.createElement('textarea')
+      ta.value = post.body
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      try {
+        document.execCommand('copy')
+        setCopied(true)
+        setTimeout(() => setCopied(false), 1600)
+      } finally {
+        ta.remove()
+      }
+    }
+  }
+
   const acts = (
     <div className="post-acts">
-      <a className="act" href={href} aria-label="返信">
+      {isOptimistic ? (
+        <button type="button" className="act" disabled aria-label="送信中">
+          <span className="ic">
+            <Reply size={focused ? 18 : 17} />
+          </span>
+        </button>
+      ) : onReply ? (
+        <button
+          type="button"
+          className="act"
+          aria-label="返信"
+          onClick={(e) => {
+            e.stopPropagation()
+            onReply(post)
+          }}
+        >
+          <span className="ic">
+            <Reply size={focused ? 18 : 17} />
+          </span>
+          {replyCount > 0 && <span>{replyCount}</span>}
+        </button>
+      ) : (
+        <Link
+          className="act"
+          href={focused ? '/accounts' : href}
+          aria-label={focused ? 'Accountを選択して返信' : '返信'}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <span className="ic">
+            <Reply size={focused ? 18 : 17} />
+          </span>
+          {replyCount > 0 && <span>{replyCount}</span>}
+        </Link>
+      )}
+      <button
+        type="button"
+        className={`act${copied ? ' copied' : ''}`}
+        aria-label="本文をコピー"
+        title="本文をコピー"
+        onClick={handleCopy}
+      >
         <span className="ic">
-          <Reply size={focused ? 20 : 17} />
+          {copied ? <Check size={focused ? 17 : 16} /> : <Copy size={focused ? 17 : 16} />}
         </span>
-        {replyCount > 0 && <span>{replyCount}</span>}
-      </a>
+        {copied && <span className="act-label">コピー済み</span>}
+      </button>
     </div>
   )
 
@@ -58,7 +158,7 @@ export function PostRow({
             <KindBadge kind={post.account.kind} />
           </span>
         </div>
-        <div className="post-body">{post.body}</div>
+        <PostBody body={post.body} />
         <div className="focus-meta">
           <AbsTime iso={post.created_at} /> · via {post.via}
         </div>
@@ -68,7 +168,7 @@ export function PostRow({
   }
 
   return (
-    <article className={cls} style={style}>
+    <article className={cls} style={style} onClick={handleCardClick} onAuxClick={handleAuxClick}>
       {lines}
       <div className="post-avatar">
         <Avatar name={post.account.name} kind={post.account.kind} src={post.account.avatar_url} />
@@ -78,24 +178,47 @@ export function PostRow({
           <div className="reply-to">
             {parent ? (
               <>
-                返信先: <a href={`${base}/p/${parent.id}`}>{parent.account.name}</a>
+                返信先:{' '}
+                <Link href={`${base}/p/${parent.id}`} onClick={(e) => e.stopPropagation()}>
+                  {parent.account.name}
+                </Link>
               </>
             ) : (
-              <a href={`${base}/p/${post.reply_to}`}>返信先のポスト</a>
+              <Link href={`${base}/p/${post.reply_to}`} onClick={(e) => e.stopPropagation()}>
+                返信先のポスト
+              </Link>
             )}
           </div>
         )}
         <div className="post-head">
-          <span className="name">{post.account.name}</span>
+          {onAuthorClick ? (
+            <button
+              type="button"
+              className="name name-btn"
+              onClick={(e) => {
+                e.stopPropagation()
+                onAuthorClick(post.account.name)
+              }}
+              title={`${post.account.name} で絞り込み`}
+            >
+              {post.account.name}
+            </button>
+          ) : (
+            <span className="name">{post.account.name}</span>
+          )}
           <KindBadge kind={post.account.kind} />
           <span className="dot" aria-hidden="true">
             ·
           </span>
-          <a className="stamp" href={href}>
-            <RelTime iso={post.created_at} />
-          </a>
+          {isOptimistic ? (
+            <span className="stamp">送信中…</span>
+          ) : (
+            <Link className="stamp" href={href} onClick={(e) => e.stopPropagation()}>
+              <RelTime iso={post.created_at} />
+            </Link>
+          )}
         </div>
-        <div className="post-body">{post.body}</div>
+        <PostBody body={post.body} collapsible />
         {acts}
       </div>
     </article>

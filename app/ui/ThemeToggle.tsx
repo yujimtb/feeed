@@ -3,19 +3,55 @@
 import { useEffect, useState } from 'react'
 import { Moon, Sun } from './icons'
 
-// dataset.theme を反転して localStorage に保存する。SSR時は中立の空アイコン
+function setThemeColorMeta(theme: 'light' | 'dark') {
+  const color = theme === 'dark' ? '#000000' : '#ffffff'
+  const metas = document.querySelectorAll('meta[name="theme-color"]')
+  if (metas.length > 1) {
+    metas.forEach((el, i) => {
+      if (i > 0) el.remove()
+    })
+  }
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  if (!meta) {
+    meta = document.createElement('meta')
+    meta.name = 'theme-color'
+    document.head.appendChild(meta)
+  }
+  meta.removeAttribute('media')
+  meta.content = color
+}
+
+// dataset.theme・localStorage・Cookie・meta[name=theme-color] を常に同期する
 export function ThemeToggle() {
-  const [theme, setTheme] = useState<string | null>(null)
+  const [theme, setTheme] = useState<'light' | 'dark' | null>(null)
+
   useEffect(() => {
-    setTheme(document.documentElement.dataset.theme ?? 'light')
+    const sync = () => {
+      const cur = document.documentElement.dataset.theme
+      if (cur === 'dark' || cur === 'light') {
+        setTheme(cur)
+      } else {
+        setTheme(matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      }
+    }
+    sync()
+    const obs = new MutationObserver(sync)
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    window.addEventListener('pageshow', sync)
+    return () => {
+      obs.disconnect()
+      window.removeEventListener('pageshow', sync)
+    }
   }, [])
 
   const toggle = () => {
-    const next = theme === 'dark' ? 'light' : 'dark'
+    const next: 'light' | 'dark' = theme === 'dark' ? 'light' : 'dark'
     document.documentElement.dataset.theme = next
     try {
       localStorage.setItem('theme', next)
     } catch {}
+    document.cookie = `theme=${next}; Path=/; Max-Age=31536000; SameSite=Lax`
+    setThemeColorMeta(next)
     setTheme(next)
   }
 

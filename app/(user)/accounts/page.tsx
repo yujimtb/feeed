@@ -1,65 +1,75 @@
-import { createAccount, logout, selectAccount } from '../../actions'
+import { logout, selectAccount } from '../../actions'
 import { VAPID_PUBLIC_KEY } from '@/lib/push'
-import { currentAccount, requireUser } from '@/lib/supabase'
-import { Avatar, KindBadge, type Kind } from '../../ui/Avatar'
+import { currentAccount, listAccounts, requireUser } from '@/lib/supabase'
+import { Avatar, KindBadge } from '../../ui/Avatar'
 import { Shell } from '../../ui/Shell'
 import { AvatarForm } from './AvatarForm'
+import { CreateAccountForm } from './CreateAccountForm'
 import { PushToggle } from './PushToggle'
-
-type Acct = { id: string; name: string; kind: Kind; avatar_url: string | null }
 
 export default async function Accounts() {
   const { sb, store } = await requireUser('/accounts')
-  const [current, { data }] = await Promise.all([
+  const [current, accounts, { data: pushData }] = await Promise.all([
     currentAccount(sb, store),
-    sb.from('account').select('id, name, kind, avatar_url').order('created_at'),
+    listAccounts(sb),
+    sb.from('push_subscription').select('endpoint, account_id'),
   ])
-  const accounts = (data ?? []) as Acct[]
+
+  const nameById = new Map(accounts.map((a) => [a.id, a.name]))
+  const subscriptions = (pushData ?? []).map((r) => ({
+    endpoint: r.endpoint as string,
+    accountId: r.account_id as string,
+    accountName: nameById.get(r.account_id as string) ?? '不明なAccount',
+  }))
 
   return (
-    <Shell title="Account" back="/" viewer={current} accountHref="/accounts" base="">
-      {accounts.map((a) => (
-        <div className="acct-row" key={a.id}>
-          <Avatar name={a.name} kind={a.kind} src={a.avatar_url} size={48} />
-          <span className="acct-id">
-            <span className="name">{a.name}</span>
-            <KindBadge kind={a.kind} />
-            {a.id === current?.id && <span className="sel-chip">選択中</span>}
-          </span>
-          <span className="acct-side">
-            {a.id !== current?.id && (
-              <form action={selectAccount}>
-                <input type="hidden" name="account_id" value={a.id} />
-                <button className="btn-pill">このAccountで操作</button>
-              </form>
-            )}
-            <AvatarForm accountId={a.id} hasAvatar={!!a.avatar_url} />
-            {a.id === current?.id && VAPID_PUBLIC_KEY && <PushToggle vapidKey={VAPID_PUBLIC_KEY} />}
-          </span>
-        </div>
-      ))}
-      <form action={createAccount} className="acct-new">
-        <h2>Accountを追加</h2>
-        <input name="name" required maxLength={50} placeholder="名前" />
-        <div className="seg" role="radiogroup" aria-label="種類">
-          <label>
-            <input type="radio" name="kind" value="human" />
-            人間
-          </label>
-          <label>
-            <input type="radio" name="kind" value="agent" defaultChecked />
-            エージェント
-          </label>
-          <label>
-            <input type="radio" name="kind" value="source" />
-            情報源
-          </label>
-        </div>
-        <input type="file" name="avatar" accept="image/*" />
-        <button className="btn">追加</button>
-      </form>
+    <Shell title="Account" back="/" viewer={current} accounts={accounts} accountHref="/accounts" base="">
+      <section className="acct-section" aria-label="Account一覧">
+        {accounts.length === 0 ? (
+          <p className="acct-hint">まずは下のフォームから Account を作成してください。</p>
+        ) : (
+          accounts.map((a) => {
+            const isCurrent = a.id === current?.id
+            return (
+              <div className={`acct-card${isCurrent ? ' is-current' : ''}`} key={a.id}>
+                <div className="acct-card-top">
+                  <Avatar name={a.name} kind={a.kind} src={a.avatar_url} size={46} />
+                  <div className="acct-id">
+                    <span className="name">{a.name}</span>
+                    <KindBadge kind={a.kind} />
+                    {isCurrent && <span className="sel-chip">選択中</span>}
+                  </div>
+                  {!isCurrent && (
+                    <form action={selectAccount} className="acct-select-form">
+                      <input type="hidden" name="account_id" value={a.id} />
+                      <button className="btn-pill">このAccountで操作</button>
+                    </form>
+                  )}
+                </div>
+
+                <div className="acct-card-foot">
+                  <AvatarForm accountId={a.id} hasAvatar={!!a.avatar_url} />
+                </div>
+
+                {isCurrent && VAPID_PUBLIC_KEY && (
+                  <div className="acct-card-push">
+                    <PushToggle
+                      vapidKey={VAPID_PUBLIC_KEY}
+                      currentAccount={{ id: a.id, name: a.name }}
+                      subscriptions={subscriptions}
+                    />
+                  </div>
+                )}
+              </div>
+            )
+          })
+        )}
+      </section>
+
+      <CreateAccountForm />
+
       <form action={logout} className="acct-logout">
-        <button>ログアウト</button>
+        <button type="submit">ログアウト</button>
       </form>
     </Shell>
   )

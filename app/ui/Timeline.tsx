@@ -1,79 +1,111 @@
+'use client'
+
+import Link from 'next/link'
+import { useState } from 'react'
 import type { Post } from '@/lib/feed'
-import type { Viewer } from './Avatar'
+import { groupTimelinePosts } from '@/lib/ui-logic'
+import { Inbox } from './icons'
 import { PostRow } from './PostRow'
 
-// grouped: グループは「スレッド内の最新 created_at」降順。直接返信は新しい2件を古い順に表示
-// （返信の返信は数だけ数える）。親が手元に無い返信はルート扱いで「返信先のポスト」リンクを出す
+// grouped: グループは「スレッド内の最新 created_at」降順。
+// 子孫すべてから最新2件を表示し、「他N件の返信を表示」はその場で展開／折りたたみできる
 export function Timeline({
   posts,
   base,
   fresh,
+  onReply,
+  onAuthorClick,
+  emptyMessage = 'まだポストがありません。最初のポストを投稿してみましょう。',
 }: {
   posts: Post[]
   base: string
-  viewer?: Viewer
   fresh?: Set<string>
+  onReply?: (post: Post) => void
+  onAuthorClick?: (name: string) => void
+  emptyMessage?: string
 }) {
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const byId = new Map(posts.map((p) => [p.id, p]))
   const replies = new Map<string, number>()
   for (const p of posts) {
     if (p.reply_to) replies.set(p.reply_to, (replies.get(p.reply_to) ?? 0) + 1)
   }
-  const sorted = [...posts].sort((a, b) => b.created_at.localeCompare(a.created_at))
-  let i = 0
 
-  const roots = sorted.filter((p) => !p.reply_to || !byId.has(p.reply_to))
-  const kids = (id: string) =>
-    posts.filter((p) => p.reply_to === id).sort((a, b) => a.created_at.localeCompare(b.created_at))
-  const descendants = (id: string) => {
-    const list: Post[] = []
-    const walk = (x: Post) => {
-      for (const k of kids(x.id)) {
-        list.push(k)
-        walk(k)
-      }
-    }
-    walk(byId.get(id)!)
-    return list
+  const groups = groupTimelinePosts(posts)
+
+  const toggleGroup = (rootId: string) => {
+    setExpanded((cur) => {
+      const next = new Set(cur)
+      if (next.has(rootId)) next.delete(rootId)
+      else next.add(rootId)
+      return next
+    })
   }
-  const latest = (r: Post, desc: Post[]) =>
-    desc.reduce((m, x) => (x.created_at > m ? x.created_at : m), r.created_at)
-  const groups = roots
-    .map((r) => ({ r, desc: descendants(r.id) }))
-    .sort((a, b) => latest(b.r, b.desc).localeCompare(latest(a.r, a.desc)))
 
+  if (groups.length === 0) {
+    return (
+      <div className="empty-state">
+        <Inbox size={32} />
+        <p>{emptyMessage}</p>
+      </div>
+    )
+  }
+
+  let i = 0
   return (
     <div className="timeline grouped">
-      {groups.map(({ r, desc }) => {
-        const shown = kids(r.id).slice(-2)
-        const total = desc.length
-        const more = total > 2
+      {groups.map(({ root: r, shown, allReplies, total, hiddenCount }) => {
+        const hasMore = hiddenCount > 0
+        const isExpanded = hasMore && expanded.has(r.id)
+        const visibleReplies = isExpanded ? allReplies : shown
         return (
           <div className="tgroup" key={r.id}>
             <PostRow
               post={r}
               base={base}
-              replyCount={replies.get(r.id) ?? 0}
+              parent={r.reply_to ? byId.get(r.reply_to) : null}
+              replyCount={total}
               index={i++}
-              line={shown.length ? 'below' : undefined}
+              line={visibleReplies.length ? 'below' : undefined}
               fresh={fresh?.has(r.id)}
+              onReply={onReply}
+              onAuthorClick={onAuthorClick}
             />
-            {shown.map((k, j) => (
-              <PostRow
-                key={k.id}
-                post={k}
-                base={base}
-                replyCount={replies.get(k.id) ?? 0}
-                index={i++}
-                line={j < shown.length - 1 || more ? 'both' : 'above'}
-                fresh={fresh?.has(k.id)}
-                hideReplyTo
-              />
-            ))}
-            {more && (
-              <a className="show-all" href={`${base}/p/${r.id}`}>
-                返信をすべて表示（{total}件）
-              </a>
+            {visibleReplies.map((k, j) => {
+              const prevId = j === 0 ? r.id : visibleReplies[j - 1].id
+              const direct = k.reply_to === prevId
+              return (
+                <PostRow
+                  key={k.id}
+                  post={k}
+                  base={base}
+                  parent={k.reply_to ? byId.get(k.reply_to) : null}
+                  replyCount={replies.get(k.id) ?? 0}
+                  index={i++}
+                  line={j < visibleReplies.length - 1 || hasMore ? 'both' : 'above'}
+                  fresh={fresh?.has(k.id)}
+                  hideReplyTo={direct}
+                  onReply={onReply}
+                  onAuthorClick={onAuthorClick}
+                />
+              )
+            })}
+            {hasMore && (
+              <div className="show-all-row">
+                <button
+                  type="button"
+                  className="show-all-btn"
+                  aria-expanded={isExpanded}
+                  onClick={() => toggleGroup(r.id)}
+                >
+                  {isExpanded ? '返信を折りたたむ' : `他${hiddenCount}件の返信を表示（全${total}件）`}
+                </button>
+                {isExpanded && (
+                  <Link className="show-all-link" href={`${base}/p/${r.id}`}>
+                    スレッドで開く
+                  </Link>
+                )}
+              </div>
             )}
           </div>
         )

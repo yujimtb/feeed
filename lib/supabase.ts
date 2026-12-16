@@ -40,6 +40,13 @@ export type DB = SupabaseClient
 // Web UI で選択中の Account。値は自分の Account か RLS で確かめてから使う
 export const ACCOUNT_COOKIE = 'account'
 
+export type Account = {
+  id: string
+  name: string
+  kind: 'human' | 'agent' | 'source'
+  avatar_url: string | null
+}
+
 export async function currentAccount(sb: DB, store: Awaited<ReturnType<typeof cookies>>) {
   const id = store.get(ACCOUNT_COOKIE)?.value
   if (!id) return null
@@ -48,5 +55,13 @@ export async function currentAccount(sb: DB, store: Awaited<ReturnType<typeof co
     .select('id, name, kind, avatar_url')
     .eq('id', id)
     .maybeSingle()
-  return data as { id: string; name: string; kind: 'human' | 'agent' | 'source'; avatar_url: string | null } | null
+  return data as Account | null
+}
+
+export async function listAccounts(sb: DB) {
+  const { data } = await sb
+    .from('account')
+    .select('id, name, kind, avatar_url')
+    .order('created_at')
+  return (data ?? []) as Account[]
 }

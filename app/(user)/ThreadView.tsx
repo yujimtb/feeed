@@ -1,66 +1,210 @@
 'use client'
 
-import { useOptimistic, useState, startTransition } from 'react'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { startTransition, useCallback, useEffect, useMemo, useOptimistic, useRef, useState } from 'react'
 import type { Post } from '@/lib/feed'
-import { post } from '../actions'
+import type { Account } from '@/lib/supabase'
+import { pollThread, post } from '../actions'
 import { Composer } from '../ui/Composer'
+import { Reply } from '../ui/icons'
+import { NewPostsPill } from '../ui/NewPostsPill'
+import { ReplyDialog } from '../ui/ReplyDialog'
 import { Shell } from '../ui/Shell'
 import { Thread } from '../ui/Thread'
+
+const dedupeById = (ps: Post[]) => {
+  const seen = new Set<string>()
+  return ps.filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true)))
+}
 
 export function ThreadView({
   posts,
   focusId,
   viewer,
+  accounts,
 }: {
   posts: Post[]
   focusId: string
-  viewer: (Post['account'] & { id: string }) | null
+  viewer: Account | null
+  accounts: Account[]
 }) {
+  const router = useRouter()
+  const [extra, setExtra] = useState<Post[]>([])
   const [fresh, setFresh] = useState<Set<string>>(new Set())
-  const [optimistic, addOptimistic] = useOptimistic<Post[], Post>(posts, (cur, p) => [...cur, p])
-  const focus = posts.find((p) => p.id === focusId)
-  const rootId = focus?.root_id ?? focusId
+  const [newReplyNotice, setNewReplyNotice] = useState(0)
+  const [replyTarget, setReplyTarget] = useState<Post | null>(null)
+  const bottomRef = useRef<HTMLDivElement>(null)
 
-  const action = viewer
-    ? async (fd: FormData) => {
-        const p: Post = {
-          id: `optimistic-${crypto.randomUUID()}`,
-          body: String(fd.get('body')),
-          via: 'web',
-          reply_to: focusId,
-          root_id: rootId,
-          created_at: new Date().toISOString(),
-          account: viewer,
-        }
-        startTransition(() => addOptimistic(p))
-        setFresh((cur) => new Set([...cur, p.id]))
-        await post(fd)
+  const merged = useMemo(() => dedupeById([...posts, ...extra]), [posts, extra])
+  const [optimistic, addOptimistic] = useOptimistic<Post[], Post>(merged, (cur, p) => [...cur, p])
+  const focus = merged.find((p) => p.id === focusId) ?? posts.find((p) => p.id === focusId)
+  const rootId = focus?.root_id ?? focusId
+  const ancestorIds = useMemo(() => {
+    const byId = new Map(merged.map((p) => [p.id, p]))
+    const set = new Set<string>()
+    let cur = byId.get(focusId)
+    while (cur?.reply_to && byId.has(cur.reply_to)) {
+      set.add(cur.reply_to)
+      cur = byId.get(cur.reply_to)
+    }
+    return set
+  }, [merged, focusId])
+  const closeReply = useCallback(() => setReplyTarget(null), [])
+
+  useEffect(() => {
+    const ids = new Set(posts.map((p) => p.id))
+    setExtra((cur) => {
+      const kept = cur.filter((p) => !ids.has(p.id))
+      return kept.length === cur.length ? cur : kept
+    })
+  }, [posts])
+
+  // スレッド内を12秒ごと + タブ復帰時に自動ポーリングし、新着返信をライブ反映する
+  const pollRef = useRef<{ since: string; known: Set<string> }>({ since: '', known: new Set() })
+  pollRef.current = {
+    since: merged.reduce((m, p) => (p.created_at > m ? p.created_at : m), ''),
+    known: new Set(merged.map((p) => p.id)),
+  }
+
+  useEffect(() => {
+    let stopped = false
+    let inFlight = false
+    const poll = async () => {
+      if (inFlight) return
+      inFlight = true
+      try {
+        const { since, known } = pollRef.current
+        const next = await pollThread(rootId, since || undefined)
+        if (stopped || !next.length) return
+        const added = next.filter((p) => !known.has(p.id))
+        if (!added.length) return
+        setExtra((cur) => dedupeById([...cur, ...added]))
+        setFresh((cur) => new Set([...cur, ...added.map((p) => p.id)]))
+        setNewReplyNotice((n) => n + added.length)
+      } catch {
+        // 一時的なエラーは無視して次回再試行
+      } finally {
+        inFlight = false
       }
-    : undefined
+    }
+    const t = setInterval(poll, 12_000)
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void poll()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      stopped = true
+      clearInterval(t)
+      document.removeEventListener('visibilitychange', onVis)
+    }
+  }, [rootId])
+
+  const sendReply = useCallback(
+    async (target: Post, body: string) => {
+      if (!viewer) return { error: 'Account を選択してから返信してください' }
+      const fd = new FormData()
+      fd.set('body', body)
+      fd.set('reply_to', target.id)
+      const tempId = `optimistic-${crypto.randomUUID()}`
+      const p: Post = {
+        id: tempId,
+        body,
+        via: 'web',
+        reply_to: target.id,
+        root_id: target.root_id ?? target.id,
+        created_at: new Date().toISOString(),
+        account: viewer,
+      }
+      let result: { id?: string; error?: string } = {}
+      await new Promise<void>((resolve) => {
+        startTransition(async () => {
+          addOptimistic(p)
+          setFresh((cur) => new Set([...cur, tempId]))
+          try {
+            result = await post(fd)
+            if (result.id) {
+              const realId = result.id
+              setFresh((cur) => new Set([...cur, realId]))
+              // 祖先ポストへの返信は現在のフォーカス配下に現れないため、その祖先のスレッドへ移動して即表示する
+              if (ancestorIds.has(target.id)) {
+                router.push(`/p/${target.id}`)
+              }
+            }
+          } catch (e) {
+            result = { error: e instanceof Error ? e.message : '送信に失敗しました' }
+          } finally {
+            resolve()
+          }
+        })
+      })
+      return result
+    },
+    [viewer, addOptimistic, ancestorIds, router],
+  )
 
   return (
-    <Shell title="ポスト" back="/" viewer={viewer} accountHref="/accounts" base="">
+    <Shell
+      title="ポスト"
+      back="/"
+      viewer={viewer}
+      accounts={accounts}
+      accountHref="/accounts"
+      base=""
+      topbarExtra={
+        viewer && focus ? (
+          <button
+            type="button"
+            className="btn btn-sm topbar-reply"
+            onClick={() => setReplyTarget(focus)}
+          >
+            <Reply size={15} />
+            <span>返信</span>
+          </button>
+        ) : undefined
+      }
+    >
+      <NewPostsPill
+        count={newReplyNotice}
+        label={`${newReplyNotice}件の新しい返信`}
+        scrollToTop={false}
+        onClick={() => {
+          setNewReplyNotice(0)
+          bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+        }}
+      />
+
       <Thread
         posts={optimistic}
         focusId={focusId}
         base=""
-        viewer={viewer}
         fresh={fresh}
+        onReply={viewer ? (target) => setReplyTarget(target) : undefined}
         composer={
-          viewer ? (
+          viewer && focus ? (
             <Composer
               viewer={viewer}
-              placeholder="返信をポスト"
+              accounts={accounts}
+              placeholder={`${focus.account.name} に返信…`}
               submitLabel="返信"
-              hidden={{ reply_to: focusId }}
-              action={action}
+              onSend={(body) => sendReply(focus, body)}
             />
           ) : (
             <p className="acct-hint">
-              <a href="/accounts">Account を選択</a>すると返信できます。
+              <Link href="/accounts">Account を選択</Link>すると返信できます。
             </p>
           )
         }
+      />
+
+      <div ref={bottomRef} />
+
+      <ReplyDialog
+        target={replyTarget}
+        viewer={viewer}
+        accounts={accounts}
+        onClose={closeReply}
+        onSend={(target, body) => sendReply(target, body)}
       />
     </Shell>
   )

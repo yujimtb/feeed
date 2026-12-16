@@ -94,3 +94,57 @@ export const Moon = (p: { size?: number }) => (
     <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
   </I>
 )
+
+export const Copy = (p: { size?: number }) => (
+  <I {...p}>
+    <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+  </I>
+)
+
+export const Check = (p: { size?: number }) => (
+  <I {...p}>
+    <path d="M20 6 9 17l-5-5" />
+  </I>
+)
+
+export const XIcon = (p: { size?: number }) => (
+  <I {...p}>
+    <path d="M18 6 6 18" />
+    <path d="m6 6 12 12" />
+  </I>
+)
+
+export const Search = (p: { size?: number }) => (
+  <I {...p}>
+    <circle cx="11" cy="11" r="8" />
+    <path d="m21 21-4.3-4.3" />
+  </I>
+)
+
+export const AtSign = (p: { size?: number }) => (
+  <I {...p}>
+    <circle cx="12" cy="12" r="4" />
+    <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
+  </I>
+)
+
+export const ChevronDown = (p: { size?: number }) => (
+  <I {...p}>
+    <path d="m6 9 6 6 6-6" />
+  </I>
+)
+
+export const Bell = (p: { size?: number }) => (
+  <I {...p}>
+    <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+    <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+  </I>
+)
+
+export const Inbox = (p: { size?: number }) => (
+  <I {...p}>
+    <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+    <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+  </I>
+)

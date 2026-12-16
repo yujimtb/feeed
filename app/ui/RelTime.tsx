@@ -27,17 +27,31 @@ function rel(iso: string, now: Date) {
     : `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
 }
 
-// 30秒ごとに表示を更新する
-function useTick(ms: number) {
+// 全 RelTime で単一の30秒タイマーを共有する
+const listeners = new Set<() => void>()
+let timer: ReturnType<typeof setInterval> | null = null
+
+function subscribeTick(fn: () => void) {
+  listeners.add(fn)
+  if (!timer) {
+    timer = setInterval(() => listeners.forEach((l) => l()), 30_000)
+  }
+  return () => {
+    listeners.delete(fn)
+    if (listeners.size === 0 && timer) {
+      clearInterval(timer)
+      timer = null
+    }
+  }
+}
+
+function useTick() {
   const [, setN] = useState(0)
-  useEffect(() => {
-    const t = setInterval(() => setN((n) => n + 1), ms)
-    return () => clearInterval(t)
-  }, [ms])
+  useEffect(() => subscribeTick(() => setN((n) => n + 1)), [])
 }
 
 export function RelTime({ iso }: { iso: string }) {
-  useTick(30_000)
+  useTick()
   return (
     <time dateTime={iso} title={titleFmt.format(new Date(iso))} suppressHydrationWarning>
       {rel(iso, new Date())}
