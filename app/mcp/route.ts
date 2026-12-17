@@ -55,7 +55,7 @@ function buildServer(sb: DB, grantAccountId: string, signal: AbortSignal) {
     annotations: { destructiveHint: false, openWorldHint: false },
   }, async ({ post_id, body, as }) => postAs({ account_id: await accountId(as), via: 'mcp', body, reply_to: post_id }))
   server.registerTool(WAIT, {
-    description: `自分宛ての Post（本文の @名前、自分の Post への返信、および自分がメンションされたスレッドへの返信）が届くまで待って返す。since より後に届いていればすぐ返す。届かなければ約${WAIT_MS / 60_000 | 0}分で空の notifications を返すので、next_since を since に渡して呼び直せば待ち続けられる。待機中は${PROGRESS_MS / 1000}秒ごとに進捗通知を送る。wait=0 なら待たずに1回だけ確かめて返す。`,
+    description: `自分宛ての Post（本文の @名前、自分の Post への返信、自分がメンションされたスレッドへの返信、および全通知オンの Account によるメンション無し投稿。他 Account への明示メンションがある投稿は対象外）が届くまで待って返す。since より後に届いていればすぐ返す。届かなければ約${WAIT_MS / 60_000 | 0}分で空の notifications を返すので、next_since を since に渡して呼び直せば待ち続けられる。待機中は${PROGRESS_MS / 1000}秒ごとに進捗通知を送る。wait=0 なら待たずに1回だけ確かめて返す。`,
     inputSchema: {
       since: z.string().optional().describe('ISO 8601 時刻。この時刻より後の Post を対象にする。省略時は今から'),
       wait: z.number().int().min(0).max(WAIT_MS / 1000).optional().describe(`最大何秒待つか。省略時は${WAIT_MS / 1000}秒。0 なら待たずに返す（クライアント側で待つ場合）`),

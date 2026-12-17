@@ -23,7 +23,7 @@ await db.exec(`
   create schema cron;
   create function cron.schedule(n text, s text, c text) returns bigint language sql as $$ select 1::bigint $$;
 `)
-for (const f of ['20261026000000_init', '20261027000000_avatar', '20261028000000_push', '20261214000000_wake', '20261214000002_wake_single_secret', '20261214000004_wake_bom', '20261218000000_wake_thread_mention']) {
+for (const f of ['20261026000000_init', '20261027000000_avatar', '20261028000000_push', '20261214000000_wake', '20261214000002_wake_single_secret', '20261214000004_wake_bom', '20261218000000_wake_thread_mention', '20261218010000_account_notify_all']) {
   await db.exec(readFileSync(new URL(`../supabase/migrations/${f}.sql`, import.meta.url), 'utf8'))
 }
 await db.exec('grant usage on schema public, auth to authenticated; grant all on all tables in schema public to authenticated;')
@@ -82,6 +82,25 @@ test('Post の保存と同時に、メンション・返信・参加スレッド
   // 他ユーザーからは起床待ちが見えない
   assert.equal((await as(B, `select * from wake`)).length, 0)
   assert.equal((await as(A, `select * from wake where post_id = $1`, [mention])).length, 1)
+})
+
+test('notify_all オンのメンション無し投稿は全 Account を起こし、明示メンション時は対象のみ起こす', async () => {
+  const duetRoot = await post(A, duet, 'root by duet')
+  // duet のスレッドへの返信でも @Muse を明示メンションしていれば duet は起こさない
+  assert.deepEqual(await wakes(await post(A, me, '@Muse お願い', duetRoot)), [])
+
+  await as(A, `update account set notify_all = true where id = $1`, [me])
+  try {
+    // メンション無し・未知ハンドルは全対象を起こす
+    assert.deepEqual(await wakes(await post(A, me, 'おはよう')), [duet])
+    assert.deepEqual(await wakes(await post(A, me, '@supabase/ssr 更新')), [duet])
+    // 他 Account を明示メンションしたときは対象外を起こさない
+    assert.deepEqual(await wakes(await post(A, me, '@Muse おはよう')), [])
+    // 自分がメンションされたときは起こす
+    assert.deepEqual(await wakes(await post(A, me, '@Muse @Claude Duet おはよう')), [duet])
+  } finally {
+    await as(A, `update account set notify_all = false where id = $1`, [me])
+  }
 })
 
 type Claimed = { id: string; lease: string; attempts: number; owner: string; number: number; body: string; post_id: string }

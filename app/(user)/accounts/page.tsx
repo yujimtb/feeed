@@ -5,6 +5,7 @@ import { Avatar, KindBadge } from '../../ui/Avatar'
 import { Shell } from '../../ui/Shell'
 import { AvatarForm } from './AvatarForm'
 import { CreateAccountForm } from './CreateAccountForm'
+import { NotifyAllToggle } from './NotifyAllToggle'
 import { PushToggle } from './PushToggle'
 
 export default async function Accounts() {
@@ -49,6 +50,7 @@ export default async function Accounts() {
 
                 <div className="acct-card-foot">
                   <AvatarForm accountId={a.id} hasAvatar={!!a.avatar_url} />
+                  <NotifyAllToggle accountId={a.id} accountName={a.name} initial={a.notify_all} />
                 </div>
 
                 {isCurrent && VAPID_PUBLIC_KEY && (

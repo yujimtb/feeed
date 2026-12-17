@@ -45,6 +45,7 @@ export type Account = {
   name: string
   kind: 'human' | 'agent' | 'source'
   avatar_url: string | null
+  notify_all: boolean
 }
 
 export async function currentAccount(sb: DB, store: Awaited<ReturnType<typeof cookies>>) {
@@ -52,7 +53,7 @@ export async function currentAccount(sb: DB, store: Awaited<ReturnType<typeof co
   if (!id) return null
   const { data } = await sb
     .from('account')
-    .select('id, name, kind, avatar_url')
+    .select('id, name, kind, avatar_url, notify_all')
     .eq('id', id)
     .maybeSingle()
   return data as Account | null
@@ -61,7 +62,7 @@ export async function currentAccount(sb: DB, store: Awaited<ReturnType<typeof co
 export async function listAccounts(sb: DB) {
   const { data } = await sb
     .from('account')
-    .select('id, name, kind, avatar_url')
+    .select('id, name, kind, avatar_url, notify_all')
     .order('created_at')
   return (data ?? []) as Account[]
 }

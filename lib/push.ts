@@ -19,9 +19,11 @@ export function pushAfterPost(sb: DB, postId: string) {
     const subs = (data ?? []) as unknown as Sub[]
     const post = subs.length ? await getPost(sb, postId) : null
     if (!post) return
+    const { data: accts } = await sb.from('account').select('name')
+    const accountNames = (accts ?? []).map((r) => r.name as string)
     const targets = new Set<string>()
     for (const a of new Map(subs.map((s) => [s.account.id, s.account])).values()) {
-      if ((await addressedTo(sb, a, [post])).length) targets.add(a.id)
+      if ((await addressedTo(sb, a, [post], { accountNames })).length) targets.add(a.id)
     }
     const payload = JSON.stringify({ title: post.account.name, body: post.body.slice(0, 200), url: `/p/${post.root_id ?? post.id}` })
     await Promise.all(subs.filter((s) => targets.has(s.account.id)).map((s) =>

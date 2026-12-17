@@ -8,11 +8,11 @@ export type Post = {
   reply_to: string | null
   root_id: string | null
   created_at: string
-  account: { name: string; kind: 'human' | 'agent' | 'source'; avatar_url: string | null }
+  account: { name: string; kind: 'human' | 'agent' | 'source'; avatar_url: string | null; notify_all?: boolean }
 }
 
 export const LIMIT = 100
-const COLS = 'id, body, via, reply_to, root_id, created_at, account(name, kind, avatar_url)'
+const COLS = 'id, body, via, reply_to, root_id, created_at, account(name, kind, avatar_url, notify_all)'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export const isUuid = (s: unknown): s is string => typeof s === 'string' && UUID.test(s)
@@ -51,16 +51,48 @@ export async function createPost(sb: DB, p: { account_id: string; via: 'web' | '
   return data.id as string
 }
 
-// account 宛ての Post: 本文で @名前 とメンションされたもの、account の Post への返信、
-// および同一スレッド内の先行投稿で @名前 とメンションされていたスレッドへの返信（Slack 準拠）。自分の投稿は除く
+// account 宛ての Post を判定する（自分の投稿は除く）。
+// 1. 本文で他の Account を明示メンションしている場合は、メンションされた Account のみ通知対象
+// 2. 明示メンションが無い場合は、投稿元の notify_all 設定・account の Post への返信・
+//    同一スレッド内の先行投稿でメンションされていたスレッドへの返信（Slack 準拠）を対象とする
 // threads: true なら、account が起点を書いたか返信したことのあるスレッドへの投稿も含める
-export async function addressedTo(sb: DB, account: { id: string; name: string }, posts: Post[], opts: { threads?: boolean } = {}) {
+export async function addressedTo(
+  sb: DB,
+  account: { id: string; name: string },
+  posts: Post[],
+  opts: { threads?: boolean; accountNames?: readonly string[] } = {},
+) {
   const others = posts.filter((p) => p.account.name !== account.name)
   if (!others.length) return []
 
-  const needCheck = others.filter((p) => !hasMention(p.body, account.name) && (p.reply_to !== null || p.root_id !== null))
-  const roots = [...new Set(needCheck.flatMap((p) => p.root_id ?? []))]
-  const orphanParents = [...new Set(needCheck.filter((p) => !p.root_id && p.reply_to).map((p) => p.reply_to!))]
+  // 自分を直接メンションしていない投稿のうち、'@' を含むものは他 Account 宛てメンションか確認する
+  const maybeOtherMention = others.some(
+    (p) =>
+      !hasMention(p.body, account.name) &&
+      p.body.includes('@') &&
+      (p.account.notify_all || p.reply_to !== null || p.root_id !== null),
+  )
+  let accountNames = opts.accountNames
+  if (!accountNames && maybeOtherMention) {
+    const { data, error } = await sb.from('account').select('name')
+    if (error) throw new Error(error.message)
+    accountNames = (data ?? []).map((r) => r.name as string)
+  }
+
+  const mentionsOtherAccount = (p: Post) =>
+    !!accountNames?.length &&
+    p.body.includes('@') &&
+    accountNames.some((n) => n !== p.account.name && hasMention(p.body, n))
+
+  const needThreadCheck = others.filter(
+    (p) =>
+      !hasMention(p.body, account.name) &&
+      !mentionsOtherAccount(p) &&
+      !p.account.notify_all &&
+      (p.reply_to !== null || p.root_id !== null),
+  )
+  const roots = [...new Set(needThreadCheck.flatMap((p) => p.root_id ?? []))]
+  const orphanParents = [...new Set(needThreadCheck.filter((p) => !p.root_id && p.reply_to).map((p) => p.reply_to!))]
   const idList = [...new Set([...roots, ...orphanParents])]
 
   const mine = new Set<string>()
@@ -94,6 +126,8 @@ export async function addressedTo(sb: DB, account: { id: string; name: string },
 
   return others.filter((p) => {
     if (hasMention(p.body, account.name)) return true
+    if (mentionsOtherAccount(p)) return false
+    if (p.account.notify_all) return true
     if (p.reply_to !== null && (mine.has(p.reply_to) || mentionedParents.has(p.reply_to))) return true
     if (p.root_id !== null) {
       if (opts.threads && joined.has(p.root_id)) return true

@@ -182,11 +182,17 @@ export function Feed({
       )
       const matchedRoots = new Set<string>()
       for (const p of list) {
+        if (p.account.name === viewer.name) continue
+        if (hasMention(p.body, viewer.name)) {
+          matchedRoots.add(p.root_id ?? p.id)
+          continue
+        }
+        // 本文で他の Account を明示メンションしている場合は対象外
+        if (accounts.some((a) => a.name !== p.account.name && hasMention(p.body, a.name))) continue
         if (
-          p.account.name !== viewer.name &&
-          (hasMention(p.body, viewer.name) ||
-            (p.reply_to !== null && myPostIds.has(p.reply_to)) ||
-            (p.root_id !== null && myRoots.has(p.root_id)))
+          p.account.notify_all ||
+          (p.reply_to !== null && myPostIds.has(p.reply_to)) ||
+          (p.root_id !== null && myRoots.has(p.root_id))
         ) {
           matchedRoots.add(p.root_id ?? p.id)
         }

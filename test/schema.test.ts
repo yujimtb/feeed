@@ -16,10 +16,15 @@ await db.exec(`
     as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
   create role authenticated;
   insert into auth.users values ('${A}'), ('${B}');
+  create schema vault;
+  create table vault.decrypted_secrets (name text, decrypted_secret text);
 `)
 await db.exec(readFileSync(new URL('../supabase/migrations/20261026000000_init.sql', import.meta.url), 'utf8'))
 await db.exec(readFileSync(new URL('../supabase/migrations/20261027000000_avatar.sql', import.meta.url), 'utf8'))
 await db.exec(readFileSync(new URL('../supabase/migrations/20261028000000_push.sql', import.meta.url), 'utf8'))
+await db.exec(readFileSync(new URL('../supabase/migrations/20261214000000_wake.sql', import.meta.url), 'utf8'))
+await db.exec(readFileSync(new URL('../supabase/migrations/20261218000000_wake_thread_mention.sql', import.meta.url), 'utf8'))
+await db.exec(readFileSync(new URL('../supabase/migrations/20261218010000_account_notify_all.sql', import.meta.url), 'utf8'))
 await db.exec('grant usage on schema public, auth to authenticated; grant all on all tables in schema public to authenticated;')
 
 async function as<T>(user: string, sql: string, params: unknown[] = []) {
@@ -50,11 +55,17 @@ test('他ユーザーの Account では投稿できず、Post も見えず、返
   await assert.rejects(as(A, `insert into post (account_id, via, body, reply_to) values ($1, 'web', 'x', $2)`, [a.id, p.id]), /reply_to not found/)
 })
 
-test('avatar_url は自分の Account だけ更新できる', async () => {
-  await as(A, `update account set avatar_url = 'https://example.com/a.png' where id = $1`, [a.id])
-  assert.equal((await as<{ avatar_url: string }>(A, `select avatar_url from account where id = $1`, [a.id]))[0].avatar_url, 'https://example.com/a.png')
-  await as(A, `update account set avatar_url = 'https://example.com/x.png' where id = $1`, [b.id])
-  assert.equal((await as<{ avatar_url: string | null }>(B, `select avatar_url from account where id = $1`, [b.id]))[0].avatar_url, null)
+test('avatar_url と notify_all は自分の Account だけ更新できる', async () => {
+  await as(A, `update account set avatar_url = 'https://example.com/a.png', notify_all = true where id = $1`, [a.id])
+  assert.deepEqual(
+    (await as<{ avatar_url: string; notify_all: boolean }>(A, `select avatar_url, notify_all from account where id = $1`, [a.id]))[0],
+    { avatar_url: 'https://example.com/a.png', notify_all: true },
+  )
+  await as(A, `update account set avatar_url = 'https://example.com/x.png', notify_all = true where id = $1`, [b.id])
+  assert.deepEqual(
+    (await as<{ avatar_url: string | null; notify_all: boolean }>(B, `select avatar_url, notify_all from account where id = $1`, [b.id]))[0],
+    { avatar_url: null, notify_all: false },
+  )
 })
 
 test('oauth_grant は自分の Account にしか紐付けられない', async () => {
@@ -121,6 +132,57 @@ test('addressedTo は Slack 仕様と同様に、メンションされた投稿�
     p('c2after', 'Muse', 'メンション後の返信', 'c2m', 'r2', '2026-01-01T00:03:00Z'),
   ])
   assert.deepEqual(hits.map((h) => h.id), ['c1', 'c2', 'c2after'])
+})
+
+test('addressedTo は notify_all オンのメンション無し投稿を全 Account に通知し、メンション時は対象のみ通知する', async () => {
+  const p = (
+    id: string,
+    name: string,
+    body: string,
+    opts: { notify_all?: boolean; reply_to?: string | null; root_id?: string | null } = {},
+  ) =>
+    ({
+      id,
+      body,
+      reply_to: opts.reply_to ?? null,
+      root_id: opts.root_id ?? null,
+      created_at: '2026-01-01T00:05:00Z',
+      account: { name, notify_all: opts.notify_all ?? false },
+    }) as Post
+
+  const accountRows = [{ name: 'ゆーじ' }, { name: 'Muse' }, { name: 'Claude Duet' }]
+  const threadRows = [
+    { id: 'r1', root_id: null, account_id: a.id, body: 'duet root', created_at: '2026-01-01T00:00:00Z' },
+  ]
+  const sb = {
+    from: (table: string) => ({
+      select: () =>
+        table === 'account'
+          ? Promise.resolve({ data: accountRows, error: null })
+          : { or: async () => ({ data: threadRows, error: null }) },
+    }),
+  }
+
+  const posts = [
+    // notify_all オン・メンション無し -> 全他 Account へ通知
+    p('all1', 'ゆーじ', 'おはよう', { notify_all: true }),
+    // notify_all オン・未知ハンドル(@supabase) -> 既知 Account 宛てではないので全通知
+    p('all2', 'ゆーじ', '@supabase/ssr を更新して', { notify_all: true }),
+    // notify_all オン・@Muse のみメンション -> Claude Duet には通知しない
+    p('onlyMuse', 'ゆーじ', '@Muse これ見て', { notify_all: true }),
+    // notify_all オン・@Muse と @Claude Duet 両方メンション -> 両方に通知
+    p('both', 'ゆーじ', '@Muse @Claude Duet 確認して', { notify_all: true }),
+    // Claude Duet の投稿への返信でも @Muse を明示メンションしていれば Claude Duet には通知しない
+    p('replyOnlyMuse', 'ゆーじ', '@Muse 引き継いで', { reply_to: 'r1', root_id: 'r1' }),
+    // 自分の投稿（notify_all オンでも除外）
+    p('self', 'Claude Duet', '自己投稿', { notify_all: true }),
+  ]
+
+  const duetHits = await addressedTo(sb as never, { id: a.id, name: 'Claude Duet' }, posts)
+  assert.deepEqual(duetHits.map((h) => h.id), ['all1', 'all2', 'both'])
+
+  const museHits = await addressedTo(sb as never, { id: 'muse-id', name: 'Muse' }, posts)
+  assert.deepEqual(museHits.map((h) => h.id), ['all1', 'all2', 'onlyMuse', 'both', 'replyOnlyMuse', 'self'])
 })
 
 test('addressedTo は threads: true のとき、自分が参加したスレッドへの投稿も拾う', async () => {

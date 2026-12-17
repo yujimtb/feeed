@@ -131,6 +131,17 @@ export async function selectAccount(form: FormData) {
   redirect('/')
 }
 
+export async function setNotifyAll(accountId: string, notifyAll: boolean): Promise<ActionState> {
+  const { sb } = await requireUser('/accounts')
+  if (!isUuid(accountId)) return { error: 'Account の指定が不正です' }
+  const { error } = await sb.from('account').update({ notify_all: !!notifyAll }).eq('id', accountId)
+  if (error) return { error: error.message }
+  revalidatePath('/accounts')
+  revalidatePath('/')
+  revalidatePath('/p/[id]', 'page')
+  return { ok: true }
+}
+
 export async function switchAccount(accountId: string): Promise<ActionState> {
   const { sb, store } = await requireUser('/')
   const ok = await persistAccountCookie(sb, store, accountId)
