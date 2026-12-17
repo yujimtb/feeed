@@ -73,29 +73,77 @@ test('push_subscription は自分の Account にしか紐付けられず、他�
 })
 
 test('addressedTo はメンションと自分の Post への返信を拾い、自分の投稿は除く', async () => {
-  const p = (id: string, name: string, body: string, reply_to: string | null = null) =>
-    ({ id, body, reply_to, account: { name } }) as Post
+  const p = (id: string, name: string, body: string, reply_to: string | null = null, root_id: string | null = null) =>
+    ({ id, body, reply_to, root_id, created_at: '2026-01-01T00:00:00Z', account: { name } }) as Post
   // 自分（me）の Post は m1 だけという想定の最小スタブ
-  const sb = { from: () => ({ select: () => ({ eq: () => ({ in: async () => ({ data: [{ id: 'm1' }], error: null }) }) }) }) }
+  const sb = {
+    from: () => ({
+      select: () => ({
+        or: async () => ({ data: [{ id: 'm1', root_id: null, account_id: a.id, body: 'hi', created_at: '2026-01-01T00:00:00Z' }], error: null }),
+      }),
+    }),
+  }
   const hits = await addressedTo(sb as never, { id: a.id, name: 'Me' }, [
     p('1', 'Muse', 'hi @me'),
     p('2', 'Muse', 're', 'm1'),
     p('3', 'Muse', 're', 'x1'),
     p('4', 'Me', 'note to @me'),
     p('5', 'Dots', 'plain'),
+    p('6', 'Muse', 'hi @MeToo'),
+    p('7', 'Muse', 'mail foo@me.com'),
   ])
   assert.deepEqual(hits.map((h) => h.id), ['1', '2'])
 })
 
+test('addressedTo は Slack 仕様と同様に、メンションされた投稿を含むスレッドへの後続返信も拾う', async () => {
+  const p = (id: string, name: string, body: string, reply_to: string | null, root_id: string | null, created_at: string) =>
+    ({ id, body, reply_to, root_id, created_at, account: { name } }) as Post
+  const threadRows = [
+    { id: 'r1', root_id: null, account_id: 'other', body: '@Muse @Claude Duet 確認お願い', created_at: '2026-01-01T00:00:00Z' },
+    { id: 'r2', root_id: null, account_id: 'other', body: '全体共有', created_at: '2026-01-01T00:00:00Z' },
+    { id: 'c2m', root_id: 'r2', account_id: 'other', body: '@Claude Duet ここ見て', created_at: '2026-01-01T00:02:00Z' },
+  ]
+  const sb = {
+    from: () => ({
+      select: () => ({
+        or: async () => ({ data: threadRows, error: null }),
+      }),
+    }),
+  }
+  const hits = await addressedTo(sb as never, { id: a.id, name: 'Claude Duet' }, [
+    // r1 でメンション済み -> メンション無しの直接返信・孫返信どちらも通知対象
+    p('c1', 'ゆーじ', '追記です', 'r1', 'r1', '2026-01-01T00:01:00Z'),
+    p('c2', 'Muse', '見ました', 'c1', 'r1', '2026-01-01T00:02:00Z'),
+    // 自分の返信は除く
+    p('c3', 'Claude Duet', '対応します', 'c2', 'r1', '2026-01-01T00:03:00Z'),
+    // r2 でメンションされる前の投稿は遡って通知しない、メンション後の返信は通知する
+    p('c2before', 'Muse', 'メンション前の返信', 'r2', 'r2', '2026-01-01T00:01:00Z'),
+    p('c2after', 'Muse', 'メンション後の返信', 'c2m', 'r2', '2026-01-01T00:03:00Z'),
+  ])
+  assert.deepEqual(hits.map((h) => h.id), ['c1', 'c2', 'c2after'])
+})
+
 test('addressedTo は threads: true のとき、自分が参加したスレッドへの投稿も拾う', async () => {
   const p = (id: string, name: string, body: string, reply_to: string | null, root_id: string | null) =>
-    ({ id, body, reply_to, root_id, account: { name } }) as Post
+    ({ id, body, reply_to, root_id, created_at: '2026-01-01T00:05:00Z', account: { name } }) as Post
   // 自分（me）の Post は、スレッド r1 の起点と、スレッド r2 への返信 m2 という想定の最小スタブ
   const filters: string[] = []
-  const sb = { from: () => ({ select: () => ({ eq: () => ({
-    in: async () => ({ data: [], error: null }),
-    or: async (f: string) => { filters.push(f); return { data: [{ id: 'r1', root_id: null }, { id: 'm2', root_id: 'r2' }], error: null } },
-  }) }) }) }
+  const sb = {
+    from: () => ({
+      select: () => ({
+        or: async (f: string) => {
+          filters.push(f)
+          return {
+            data: [
+              { id: 'r1', root_id: null, account_id: a.id, body: 'root1', created_at: '2026-01-01T00:00:00Z' },
+              { id: 'm2', root_id: 'r2', account_id: a.id, body: 'reply2', created_at: '2026-01-01T00:01:00Z' },
+            ],
+            error: null,
+          }
+        },
+      }),
+    }),
+  }
   const posts = [
     p('1', 'Muse', 'a', 'x1', 'r1'),
     p('2', 'Hark', 'b', 'x2', 'r2'),
@@ -106,6 +154,6 @@ test('addressedTo は threads: true のとき、自分が参加したスレッ�
   const hits = await addressedTo(sb as never, { id: a.id, name: 'Me' }, posts, { threads: true })
   assert.deepEqual(hits.map((h) => h.id), ['1', '2'])
   assert.equal(filters.length, 1)
-  // 既定ではスレッド参加を見ない
+  // 既定ではスレッド参加（メンション無し）を見ない
   assert.deepEqual((await addressedTo(sb as never, { id: a.id, name: 'Me' }, posts)).map((h) => h.id), [])
 })

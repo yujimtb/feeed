@@ -22,15 +22,60 @@ export function splitTrailingPunct(raw: string): [string, string] {
   return [url, tail]
 }
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+// 本文に @名前 のメンションが含まれるか（大小文字無視・メールや別名の部分一致を防ぐ）
+export function hasMention(body: string, name: string): boolean {
+  const trimmed = name.trim()
+  if (!trimmed) return false
+  return new RegExp(`(?<=^|[^A-Za-z0-9._%+-])@${escapeRe(trimmed)}(?![A-Za-z0-9_-])`, 'iu').test(body)
+}
+
+// 本文インライン装飾用の正規表現を組み立てる。
+// 既知のアカウント名（スペース含む）を長い順に優先マッチし、未知の @mention も従来通り拾う
+export function buildInlineTokenRe(mentionNames?: readonly string[]): RegExp {
+  const unique = new Map<string, string>()
+  for (const raw of mentionNames ?? []) {
+    const name = raw.trim()
+    if (!name) continue
+    const key = name.toLowerCase()
+    if (!unique.has(key)) unique.set(key, name)
+  }
+  const known = [...unique.values()]
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRe)
+
+  const mentionBody = known.length
+    ? `(?:(?:${known.join('|')})(?![A-Za-z0-9_-])|[\\p{L}\\p{N}_-]{1,50})`
+    : `[\\p{L}\\p{N}_-]{1,50}`
+
+  return new RegExp(
+    `(\`[^\`\\n]+\`|https?:\\/\\/[^\\s<>「」『』【】（）]+|(?<=^|[^A-Za-z0-9._%+-])@${mentionBody})`,
+    'giu',
+  )
+}
+
 export type MentionMatch = { start: number; end: number; query: string }
 
 // カーソル直前の @メンション入力中トークンを検出する（メールアドレス中は無視）
-export function findMention(value: string, caret: number): MentionMatch | null {
+// names が渡された場合は、スペースを含む既知アカウント名の入力途中も候補を出し続ける
+export function findMention(value: string, caret: number, names?: readonly string[]): MentionMatch | null {
   const before = value.slice(0, caret)
   const m = before.match(/(?:^|[^\p{L}\p{N}._%+-])@([^\s@]{0,50})$/u)
-  if (!m) return null
-  const query = m[1]
-  return { start: caret - query.length - 1, end: caret, query }
+  if (m) {
+    const query = m[1]
+    return { start: caret - query.length - 1, end: caret, query }
+  }
+  if (names?.length) {
+    const sm = before.match(/(?:^|[^\p{L}\p{N}._%+-])@([^\s@][^\n\r@]{0,49})$/u)
+    if (sm) {
+      const q = sm[1].toLowerCase()
+      if (names.some((n) => n.toLowerCase().includes(q))) {
+        return { start: caret - sm[1].length - 1, end: caret, query: sm[1] }
+      }
+    }
+  }
+  return null
 }
 
 export type TimelineGroup = {

@@ -20,6 +20,8 @@ export function PostRow({
   fresh,
   hideReplyTo,
   indent = 0,
+  replying,
+  mentionNames,
   onReply,
   onAuthorClick,
 }: {
@@ -33,6 +35,8 @@ export function PostRow({
   fresh?: boolean
   hideReplyTo?: boolean
   indent?: number
+  replying?: boolean
+  mentionNames?: readonly string[]
   onReply?: (post: Post) => void
   onAuthorClick?: (name: string) => void
 }) {
@@ -107,8 +111,9 @@ export function PostRow({
       ) : onReply ? (
         <button
           type="button"
-          className="act"
-          aria-label="返信"
+          className={`act${replying ? ' active' : ''}`}
+          aria-label={replying ? '返信を閉じる' : '返信'}
+          aria-expanded={replying || undefined}
           onClick={(e) => {
             e.stopPropagation()
             onReply(post)
@@ -158,7 +163,7 @@ export function PostRow({
             <KindBadge kind={post.account.kind} />
           </span>
         </div>
-        <PostBody body={post.body} />
+        <PostBody body={post.body} mentionNames={mentionNames} />
         <div className="focus-meta">
           <AbsTime iso={post.created_at} /> · via {post.via}
         </div>
@@ -218,7 +223,7 @@ export function PostRow({
             </Link>
           )}
         </div>
-        <PostBody body={post.body} collapsible />
+        <PostBody body={post.body} collapsible autoExpand={replying} mentionNames={mentionNames} />
         {acts}
       </div>
     </article>

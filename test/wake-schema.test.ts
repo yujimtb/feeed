@@ -23,7 +23,7 @@ await db.exec(`
   create schema cron;
   create function cron.schedule(n text, s text, c text) returns bigint language sql as $$ select 1::bigint $$;
 `)
-for (const f of ['20261026000000_init', '20261027000000_avatar', '20261028000000_push', '20261214000000_wake', '20261214000002_wake_single_secret', '20261214000004_wake_bom']) {
+for (const f of ['20261026000000_init', '20261027000000_avatar', '20261028000000_push', '20261214000000_wake', '20261214000002_wake_single_secret', '20261214000004_wake_bom', '20261218000000_wake_thread_mention']) {
   await db.exec(readFileSync(new URL(`../supabase/migrations/${f}.sql`, import.meta.url), 'utf8'))
 }
 await db.exec('grant usage on schema public, auth to authenticated; grant all on all tables in schema public to authenticated;')
@@ -55,9 +55,20 @@ test('wake_target は自分の Account にしか作れず、他ユーザーか�
   assert.equal((await as(B, `select * from wake_target`)).length, 0)
 })
 
-test('Post の保存と同時に、メンション・返信・参加スレッドへの投稿の起床待ちが作られる', async () => {
+test('Post の保存と同時に、メンション・返信・参加スレッド・メンションされたスレッドへの返信の起床待ちが作られる', async () => {
   const mention = await post(A, me, 'hi @claude duet')
   assert.deepEqual(await wakes(mention), [duet])
+  // メンション付きの投稿への返信・さらに深い返信でも、メンションされていた Account を起こす（Slack 準拠）
+  const mentionReply = await post(A, me, '追記です', mention)
+  assert.deepEqual(await wakes(mentionReply), [duet])
+  const mentionDeep = await post(A, muse, '確認しました', mentionReply)
+  assert.deepEqual(await wakes(mentionDeep), [duet])
+  // メンションされた本人自身の返信では起こさない
+  assert.deepEqual(await wakes(await post(A, duet, '見ました', mentionDeep)), [])
+  // 名前の前方一致やメールでは誤一致しない
+  assert.deepEqual(await wakes(await post(A, me, 'hi @Claude Duet2')), [])
+  assert.deepEqual(await wakes(await post(A, me, 'mail foo@Claude Duet')), [])
+
   const root = await post(A, duet, 'root by duet')
   const reply = await post(A, muse, 'no mention', root)
   assert.deepEqual(await wakes(reply), [duet])

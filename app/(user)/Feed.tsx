@@ -4,11 +4,12 @@ import Link from 'next/link'
 import { startTransition, useCallback, useEffect, useMemo, useOptimistic, useRef, useState } from 'react'
 import { LIMIT, type Post } from '@/lib/feed'
 import type { Account } from '@/lib/supabase'
+import { hasMention } from '@/lib/ui-logic'
 import { loadOlderPosts, pollFeed, post } from '../actions'
 import { Composer } from '../ui/Composer'
 import { Search, XIcon } from '../ui/icons'
+import { InlineReply } from '../ui/InlineReply'
 import { NewPostsPill } from '../ui/NewPostsPill'
-import { ReplyDialog } from '../ui/ReplyDialog'
 import { Shell } from '../ui/Shell'
 import { Timeline } from '../ui/Timeline'
 
@@ -40,8 +41,10 @@ export function Feed({
   const [query, setQuery] = useState('')
   const [mobileSearchOpen, setMobileSearchOpen] = useState(initialSearchOpen)
   const [authorFilter, setAuthorFilter] = useState<string | null>(null)
-  const [replyTarget, setReplyTarget] = useState<Post | null>(null)
+  const [replyTargetId, setReplyTargetId] = useState<string | null>(null)
+  const replyDirtyRef = useRef(false)
   const mobileSearchRef = useRef<HTMLInputElement>(null)
+  const mentionNames = useMemo(() => accounts.map((a) => a.name), [accounts])
 
   useEffect(() => {
     setTab(initialTab)
@@ -173,7 +176,6 @@ export function Feed({
   const filteredPosts = useMemo(() => {
     let list = optimistic
     if (tab === 'mentions' && viewer) {
-      const mention = `@${viewer.name}`.toLowerCase()
       const myPostIds = new Set(list.filter((p) => p.account.name === viewer.name).map((p) => p.id))
       const myRoots = new Set(
         list.filter((p) => p.account.name === viewer.name).map((p) => p.root_id ?? p.id),
@@ -182,7 +184,7 @@ export function Feed({
       for (const p of list) {
         if (
           p.account.name !== viewer.name &&
-          (p.body.toLowerCase().includes(mention) ||
+          (hasMention(p.body, viewer.name) ||
             (p.reply_to !== null && myPostIds.has(p.reply_to)) ||
             (p.root_id !== null && myRoots.has(p.root_id)))
         ) {
@@ -210,7 +212,26 @@ export function Feed({
   }, [optimistic, tab, viewer, authorFilter, query])
 
   const isFiltered = tab === 'mentions' || !!authorFilter || query.trim().length > 0
-  const closeReply = useCallback(() => setReplyTarget(null), [])
+  const closeReply = useCallback(() => {
+    if (replyDirtyRef.current && !window.confirm('入力中の返信を破棄しますか？')) return
+    replyDirtyRef.current = false
+    setReplyTargetId(null)
+  }, [])
+  const toggleReply = useCallback(
+    (target: Post) => {
+      if (replyTargetId === target.id) {
+        closeReply()
+        return
+      }
+      if (replyTargetId && replyDirtyRef.current && !window.confirm('入力中の返信を破棄しますか？')) return
+      replyDirtyRef.current = false
+      setReplyTargetId(target.id)
+    },
+    [replyTargetId, closeReply],
+  )
+  const onReplyDirtyChange = useCallback((dirty: boolean) => {
+    replyDirtyRef.current = dirty
+  }, [])
 
   return (
     <Shell
@@ -302,7 +323,31 @@ export function Feed({
         posts={filteredPosts}
         base=""
         fresh={fresh}
-        onReply={viewer ? (target) => setReplyTarget(target) : undefined}
+        mentionNames={mentionNames}
+        replyTargetId={replyTargetId}
+        onReply={viewer ? toggleReply : undefined}
+        renderReply={
+          viewer
+            ? (target, { line }) => (
+                <InlineReply
+                  target={target}
+                  viewer={viewer}
+                  accounts={accounts}
+                  line={line}
+                  onDirtyChange={onReplyDirtyChange}
+                  onCancel={closeReply}
+                  onSend={async (body) => {
+                    const res = await sendPost(body, target)
+                    if (!res || !res.error) {
+                      replyDirtyRef.current = false
+                      setReplyTargetId(null)
+                    }
+                    return res
+                  }}
+                />
+              )
+            : undefined
+        }
         onAuthorClick={(name) => setAuthorFilter((cur) => (cur === name ? null : name))}
         emptyMessage={
           isFiltered
@@ -322,14 +367,6 @@ export function Feed({
           )}
         </div>
       )}
-
-      <ReplyDialog
-        target={replyTarget}
-        viewer={viewer}
-        accounts={accounts}
-        onClose={closeReply}
-        onSend={(target, body) => sendPost(body, target)}
-      />
     </Shell>
   )
 }

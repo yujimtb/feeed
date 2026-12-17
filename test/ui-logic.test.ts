@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { Post } from '../lib/feed.ts'
-import { findMention, groupTimelinePosts, layoutThreadGroups, splitTrailingPunct } from '../lib/ui-logic.ts'
+import {
+  buildInlineTokenRe,
+  findMention,
+  groupTimelinePosts,
+  hasMention,
+  layoutThreadGroups,
+  splitTrailingPunct,
+} from '../lib/ui-logic.ts'
 
 const mkPost = (id: string, created_at: string, reply_to: string | null = null, root_id: string | null = null): Post => ({
   id,
@@ -31,6 +38,28 @@ test('findMention はカーソル直前の @ 入力だけ検出し、メール�
   assert.deepEqual(findMention(`@${long50}`, 51), { start: 0, end: 51, query: long50 })
   assert.equal(findMention('foo@example.com', 15), null)
   assert.equal(findMention('@Muse さん', 8), null)
+  // スペースを含む既知アカウント名は入力途中も候補維持し、確定後のスペースでは閉じる
+  const names = ['Muse', 'Claude Duet']
+  assert.deepEqual(findMention('@Claude D', 9, names), { start: 0, end: 9, query: 'Claude D' })
+  assert.deepEqual(findMention('@Muse @Claude ', 14, names), { start: 6, end: 14, query: 'Claude ' })
+  assert.equal(findMention('@Claude Duet ', 13, names), null)
+  assert.equal(findMention('@ ', 2, names), null)
+  assert.equal(findMention('@Muse さん', 8, names), null)
+})
+
+test('hasMention と buildInlineTokenRe はスペース入りメンションを全文装飾し、別名やメールを誤一致しない', () => {
+  const names = ['Muse', 'Claude', 'Claude Duet', 'ゆーじ サブ']
+  const tokens = (text: string) => [...text.matchAll(buildInlineTokenRe(names))].map((m) => m[0])
+
+  assert.deepEqual(tokens('@Muse @Claude Duet'), ['@Muse', '@Claude Duet'])
+  assert.deepEqual(tokens('確認お願い @claude duetさん'), ['@claude duet'])
+  assert.deepEqual(tokens('お願い@ゆーじ サブ！'), ['@ゆーじ サブ'])
+  assert.deepEqual(tokens('@ClaudeCode と `@Claude Duet` と foo@Claude Duet'), ['@ClaudeCode', '`@Claude Duet`'])
+
+  assert.equal(hasMention('hi @Claude Duet', 'Claude Duet'), true)
+  assert.equal(hasMention('hi @claude duetさん', 'Claude Duet'), true)
+  assert.equal(hasMention('hi @Museum', 'Muse'), false)
+  assert.equal(hasMention('foo@muse.com', 'Muse'), false)
 })
 
 test('groupTimelinePosts は直接返信1件＋孫返信1件（計2件）でも孫返信を隠さず表示する', () => {

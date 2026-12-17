@@ -8,8 +8,8 @@ import type { Account } from '@/lib/supabase'
 import { pollThread, post } from '../actions'
 import { Composer } from '../ui/Composer'
 import { Reply } from '../ui/icons'
+import { InlineReply } from '../ui/InlineReply'
 import { NewPostsPill } from '../ui/NewPostsPill'
-import { ReplyDialog } from '../ui/ReplyDialog'
 import { Shell } from '../ui/Shell'
 import { Thread } from '../ui/Thread'
 
@@ -33,8 +33,11 @@ export function ThreadView({
   const [extra, setExtra] = useState<Post[]>([])
   const [fresh, setFresh] = useState<Set<string>>(new Set())
   const [newReplyNotice, setNewReplyNotice] = useState(0)
-  const [replyTarget, setReplyTarget] = useState<Post | null>(null)
+  const [replyTargetId, setReplyTargetId] = useState<string | null>(null)
+  const replyDirtyRef = useRef(false)
+  const focusComposerRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const mentionNames = useMemo(() => accounts.map((a) => a.name), [accounts])
 
   const merged = useMemo(() => dedupeById([...posts, ...extra]), [posts, extra])
   const [optimistic, addOptimistic] = useOptimistic<Post[], Post>(merged, (cur, p) => [...cur, p])
@@ -50,7 +53,36 @@ export function ThreadView({
     }
     return set
   }, [merged, focusId])
-  const closeReply = useCallback(() => setReplyTarget(null), [])
+  const closeReply = useCallback(() => {
+    if (replyDirtyRef.current && !window.confirm('入力中の返信を破棄しますか？')) return
+    replyDirtyRef.current = false
+    setReplyTargetId(null)
+  }, [])
+  const focusMainComposer = useCallback(() => {
+    const wrap = focusComposerRef.current
+    if (!wrap) return
+    wrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    wrap.querySelector('textarea')?.focus({ preventScroll: true })
+  }, [])
+  const handleReply = useCallback(
+    (target: Post) => {
+      if (target.id === focusId) {
+        focusMainComposer()
+        return
+      }
+      if (replyTargetId === target.id) {
+        closeReply()
+        return
+      }
+      if (replyTargetId && replyDirtyRef.current && !window.confirm('入力中の返信を破棄しますか？')) return
+      replyDirtyRef.current = false
+      setReplyTargetId(target.id)
+    },
+    [focusId, focusMainComposer, replyTargetId, closeReply],
+  )
+  const onReplyDirtyChange = useCallback((dirty: boolean) => {
+    replyDirtyRef.current = dirty
+  }, [])
 
   useEffect(() => {
     const ids = new Set(posts.map((p) => p.id))
@@ -156,7 +188,7 @@ export function ThreadView({
           <button
             type="button"
             className="btn btn-sm topbar-reply"
-            onClick={() => setReplyTarget(focus)}
+            onClick={focusMainComposer}
           >
             <Reply size={15} />
             <span>返信</span>
@@ -179,16 +211,43 @@ export function ThreadView({
         focusId={focusId}
         base=""
         fresh={fresh}
-        onReply={viewer ? (target) => setReplyTarget(target) : undefined}
+        mentionNames={mentionNames}
+        replyTargetId={replyTargetId}
+        onReply={viewer ? handleReply : undefined}
+        renderReply={
+          viewer
+            ? (target, { indent, line }) => (
+                <InlineReply
+                  target={target}
+                  viewer={viewer}
+                  accounts={accounts}
+                  indent={indent}
+                  line={line}
+                  onDirtyChange={onReplyDirtyChange}
+                  onCancel={closeReply}
+                  onSend={async (body) => {
+                    const res = await sendReply(target, body)
+                    if (!res || !res.error) {
+                      replyDirtyRef.current = false
+                      setReplyTargetId(null)
+                    }
+                    return res
+                  }}
+                />
+              )
+            : undefined
+        }
         composer={
           viewer && focus ? (
-            <Composer
-              viewer={viewer}
-              accounts={accounts}
-              placeholder={`${focus.account.name} に返信…`}
-              submitLabel="返信"
-              onSend={(body) => sendReply(focus, body)}
-            />
+            <div ref={focusComposerRef}>
+              <Composer
+                viewer={viewer}
+                accounts={accounts}
+                placeholder={`${focus.account.name} に返信…`}
+                submitLabel="返信"
+                onSend={(body) => sendReply(focus, body)}
+              />
+            </div>
           ) : (
             <p className="acct-hint">
               <Link href="/accounts">Account を選択</Link>すると返信できます。
@@ -198,14 +257,6 @@ export function ThreadView({
       />
 
       <div ref={bottomRef} />
-
-      <ReplyDialog
-        target={replyTarget}
-        viewer={viewer}
-        accounts={accounts}
-        onClose={closeReply}
-        onSend={(target, body) => sendReply(target, body)}
-      />
     </Shell>
   )
 }

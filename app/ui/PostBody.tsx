@@ -1,11 +1,11 @@
 'use client'
 
-import { Fragment, useState, type ReactNode } from 'react'
-import { splitTrailingPunct } from '@/lib/ui-logic'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { buildInlineTokenRe, splitTrailingPunct } from '@/lib/ui-logic'
 
 // インラインテキスト内のコードスパン・URL・@メンションを装飾する
-function renderInline(text: string): ReactNode[] {
-  const tokenRe = /(`[^`\n]+`|https?:\/\/[^\s<>「」『』【】（）]+|(?<=^|[\s(（「『【、。,.:;])@[\p{L}\p{N}_-]{1,50})/gu
+function renderInline(text: string, tokenRe: RegExp): ReactNode[] {
+  tokenRe.lastIndex = 0
   const out: ReactNode[] = []
   let last = 0
   let key = 0
@@ -21,10 +21,10 @@ function renderInline(text: string): ReactNode[] {
           {tok.slice(1, -1)}
         </code>,
       )
-    } else if (tok.startsWith('http://') || tok.startsWith('https://')) {
+    } else if (/^https?:\/\//i.test(tok)) {
       const [url, tail] = splitTrailingPunct(tok)
       if (url.length > 8) {
-        const display = url.replace(/^https?:\/\//, '')
+        const display = url.replace(/^https?:\/\//i, '')
         out.push(
           <Fragment key={key++}>
             <a
@@ -59,7 +59,7 @@ function renderInline(text: string): ReactNode[] {
 }
 
 // フェンスコードブロックと通常テキストに分割してレンダリングする
-function renderBody(text: string): ReactNode[] {
+function renderBody(text: string, tokenRe: RegExp): ReactNode[] {
   const fenceRe = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g
   const out: ReactNode[] = []
   let last = 0
@@ -69,7 +69,7 @@ function renderBody(text: string): ReactNode[] {
     const idx = m.index ?? 0
     if (idx > last) {
       const before = text.slice(last, idx)
-      if (before) out.push(<Fragment key={key++}>{renderInline(before)}</Fragment>)
+      if (before) out.push(<Fragment key={key++}>{renderInline(before, tokenRe)}</Fragment>)
     }
     const lang = m[1]?.trim()
     const code = m[2].replace(/\n$/, '')
@@ -83,7 +83,7 @@ function renderBody(text: string): ReactNode[] {
   }
 
   if (last < text.length) {
-    out.push(<Fragment key={key++}>{renderInline(text.slice(last))}</Fragment>)
+    out.push(<Fragment key={key++}>{renderInline(text.slice(last), tokenRe)}</Fragment>)
   }
   return out
 }
@@ -94,17 +94,28 @@ const COLLAPSE_LINES = 10
 export function PostBody({
   body,
   collapsible,
+  autoExpand,
+  mentionNames,
 }: {
   body: string
   collapsible?: boolean
+  autoExpand?: boolean
+  mentionNames?: readonly string[]
 }) {
   const isLong =
     collapsible && (body.length > COLLAPSE_CHARS || body.split('\n').length > COLLAPSE_LINES)
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(!!autoExpand)
+  const [prevAutoExpand, setPrevAutoExpand] = useState(!!autoExpand)
+  if (!!autoExpand !== prevAutoExpand) {
+    setPrevAutoExpand(!!autoExpand)
+    if (autoExpand) setExpanded(true)
+  }
+
+  const tokenRe = useMemo(() => buildInlineTokenRe(mentionNames), [mentionNames])
 
   return (
     <>
-      <div className={`post-body${isLong && !expanded ? ' clamped' : ''}`}>{renderBody(body)}</div>
+      <div className={`post-body${isLong && !expanded ? ' clamped' : ''}`}>{renderBody(body, tokenRe)}</div>
       {isLong && (
         <button
           type="button"

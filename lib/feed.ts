@@ -1,4 +1,5 @@
 import type { DB } from './supabase'
+import { hasMention } from './ui-logic.ts'
 
 export type Post = {
   id: string
@@ -50,29 +51,55 @@ export async function createPost(sb: DB, p: { account_id: string; via: 'web' | '
   return data.id as string
 }
 
-// account 宛ての Post: 本文で @名前 とメンションされたものと、account の Post への返信。自分の投稿は除く
+// account 宛ての Post: 本文で @名前 とメンションされたもの、account の Post への返信、
+// および同一スレッド内の先行投稿で @名前 とメンションされていたスレッドへの返信（Slack 準拠）。自分の投稿は除く
 // threads: true なら、account が起点を書いたか返信したことのあるスレッドへの投稿も含める
-// shortcut: @Muse は @Museum にも一致する。紛らわしい名前の Account ができたら名前の境界を判定する
 export async function addressedTo(sb: DB, account: { id: string; name: string }, posts: Post[], opts: { threads?: boolean } = {}) {
-  const mention = `@${account.name}`.toLowerCase()
-  const parents = [...new Set(posts.flatMap((p) => p.reply_to ?? []))]
-  let mine = new Set<string>()
-  if (parents.length) {
-    const { data, error } = await sb.from('post').select('id').eq('account_id', account.id).in('id', parents)
+  const others = posts.filter((p) => p.account.name !== account.name)
+  if (!others.length) return []
+
+  const needCheck = others.filter((p) => !hasMention(p.body, account.name) && (p.reply_to !== null || p.root_id !== null))
+  const roots = [...new Set(needCheck.flatMap((p) => p.root_id ?? []))]
+  const orphanParents = [...new Set(needCheck.filter((p) => !p.root_id && p.reply_to).map((p) => p.reply_to!))]
+  const idList = [...new Set([...roots, ...orphanParents])]
+
+  const mine = new Set<string>()
+  const joined = new Set<string>()
+  const mentionedParents = new Set<string>()
+  const earliestMentionAt = new Map<string, string>()
+
+  if (idList.length) {
+    const filter = roots.length
+      ? `id.in.(${idList.join(',')}),root_id.in.(${roots.join(',')})`
+      : `id.in.(${idList.join(',')})`
+    const { data, error } = await sb
+      .from('post')
+      .select('id, root_id, account_id, body, created_at')
+      .or(filter)
     if (error) throw new Error(error.message)
-    mine = new Set(data.map((r) => r.id as string))
+    for (const r of (data ?? []) as { id: string; root_id?: string | null; account_id?: string; body?: string; created_at?: string }[]) {
+      const root = r.root_id ?? r.id
+      if (r.account_id === account.id) {
+        mine.add(r.id)
+        joined.add(root)
+      }
+      if (r.body && hasMention(r.body, account.name)) {
+        mentionedParents.add(r.id)
+        const at = r.created_at ?? ''
+        const prev = earliestMentionAt.get(root)
+        if (prev === undefined || at < prev) earliestMentionAt.set(root, at)
+      }
+    }
   }
-  let joined = new Set<string>()
-  const roots = opts.threads ? [...new Set(posts.flatMap((p) => p.root_id ?? []))] : []
-  if (roots.length) {
-    const list = roots.join(',')
-    const { data, error } = await sb.from('post').select('id, root_id').eq('account_id', account.id)
-      .or(`id.in.(${list}),root_id.in.(${list})`)
-    if (error) throw new Error(error.message)
-    joined = new Set(data.map((r) => (r.root_id ?? r.id) as string))
-  }
-  return posts.filter((p) => p.account.name !== account.name
-    && (p.body.toLowerCase().includes(mention)
-      || (p.reply_to !== null && mine.has(p.reply_to))
-      || (p.root_id !== null && joined.has(p.root_id))))
+
+  return others.filter((p) => {
+    if (hasMention(p.body, account.name)) return true
+    if (p.reply_to !== null && (mine.has(p.reply_to) || mentionedParents.has(p.reply_to))) return true
+    if (p.root_id !== null) {
+      if (opts.threads && joined.has(p.root_id)) return true
+      const mentionedAt = earliestMentionAt.get(p.root_id)
+      if (mentionedAt !== undefined && (!p.created_at || !mentionedAt || mentionedAt <= p.created_at)) return true
+    }
+    return false
+  })
 }

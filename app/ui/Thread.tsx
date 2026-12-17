@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import type { Post } from '@/lib/feed'
 import { layoutThreadGroups } from '@/lib/ui-logic'
 import { PostRow } from './PostRow'
@@ -11,6 +11,9 @@ export function Thread({
   base,
   composer,
   fresh,
+  mentionNames,
+  replyTargetId,
+  renderReply,
   onReply,
 }: {
   posts: Post[]
@@ -18,6 +21,9 @@ export function Thread({
   base: string
   composer: ReactNode
   fresh?: Set<string>
+  mentionNames?: readonly string[]
+  replyTargetId?: string | null
+  renderReply?: (post: Post, meta: { indent?: number; line?: 'above' | 'both' }) => ReactNode
   onReply?: (post: Post) => void
 }) {
   const byId = new Map(posts.map((p) => [p.id, p]))
@@ -40,19 +46,26 @@ export function Thread({
   let i = 0
   return (
     <div className="thread">
-      {ancestors.map((p, j) => (
-        <PostRow
-          key={p.id}
-          post={p}
-          base={base}
-          parent={p.reply_to ? byId.get(p.reply_to) : null}
-          replyCount={replies.get(p.id) ?? 0}
-          index={i++}
-          line={j === 0 ? 'below' : 'both'}
-          hideReplyTo={j > 0}
-          onReply={onReply}
-        />
-      ))}
+      {ancestors.map((p, j) => {
+        const replyingToP = replyTargetId === p.id
+        return (
+          <Fragment key={p.id}>
+            <PostRow
+              post={p}
+              base={base}
+              parent={p.reply_to ? byId.get(p.reply_to) : null}
+              replyCount={replies.get(p.id) ?? 0}
+              index={i++}
+              line={j === 0 ? 'below' : 'both'}
+              hideReplyTo={j > 0}
+              replying={replyingToP}
+              mentionNames={mentionNames}
+              onReply={onReply}
+            />
+            {replyingToP && renderReply?.(p, { line: 'both' })}
+          </Fragment>
+        )
+      })}
       <PostRow
         post={focus}
         focused
@@ -60,6 +73,7 @@ export function Thread({
         replyCount={replies.get(focus.id) ?? 0}
         index={i++}
         line={ancestors.length ? 'above' : undefined}
+        mentionNames={mentionNames}
         onReply={onReply}
       />
       <div className="thread-composer">{composer}</div>
@@ -68,21 +82,30 @@ export function Thread({
       ) : (
         groups.map((g) => (
           <div className="reply-group" key={g[0].post.id}>
-            {g.map(({ post: p, indent, line, hideReplyTo }) => (
-              <PostRow
-                key={p.id}
-                post={p}
-                base={base}
-                parent={p.reply_to ? byId.get(p.reply_to) : null}
-                replyCount={replies.get(p.id) ?? 0}
-                index={i++}
-                line={line}
-                indent={indent}
-                fresh={fresh?.has(p.id)}
-                hideReplyTo={hideReplyTo}
-                onReply={onReply}
-              />
-            ))}
+            {g.map(({ post: p, indent, line, hideReplyTo }) => {
+              const replyingToP = replyTargetId === p.id
+              const connectsDown = line === 'below' || line === 'both'
+              const rowLine = replyingToP ? (line === 'above' || line === 'both' ? 'both' : 'below') : line
+              return (
+                <Fragment key={p.id}>
+                  <PostRow
+                    post={p}
+                    base={base}
+                    parent={p.reply_to ? byId.get(p.reply_to) : null}
+                    replyCount={replies.get(p.id) ?? 0}
+                    index={i++}
+                    line={rowLine}
+                    indent={indent}
+                    fresh={fresh?.has(p.id)}
+                    hideReplyTo={hideReplyTo}
+                    replying={replyingToP}
+                    mentionNames={mentionNames}
+                    onReply={onReply}
+                  />
+                  {replyingToP && renderReply?.(p, { indent, line: connectsDown ? 'both' : 'above' })}
+                </Fragment>
+              )
+            })}
           </div>
         ))
       )}

@@ -82,12 +82,14 @@ export function Composer({
     setActiveIdx(0)
   }, [mention?.query, suggestions.length])
 
+  const accountNames = useMemo(() => accounts.map((a) => a.name), [accounts])
+
   const updateMentionFromCaret = (val: string, caret: number | null) => {
     if (composingRef.current || caret === null) {
       if (caret === null) setMention(null)
       return
     }
-    setMention(findMention(val, caret))
+    setMention(findMention(val, caret, accountNames))
   }
 
   const insertMention = (name: string) => {
@@ -119,7 +121,7 @@ export function Composer({
       if (!el) return
       el.focus()
       el.setSelectionRange(nextCaret, nextCaret)
-      setMention(findMention(next, nextCaret))
+      setMention(findMention(next, nextCaret, accountNames))
     })
   }
 

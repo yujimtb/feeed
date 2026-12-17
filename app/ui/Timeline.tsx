@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import type { Post } from '@/lib/feed'
 import { groupTimelinePosts } from '@/lib/ui-logic'
 import { Inbox } from './icons'
@@ -13,6 +13,9 @@ export function Timeline({
   posts,
   base,
   fresh,
+  mentionNames,
+  replyTargetId,
+  renderReply,
   onReply,
   onAuthorClick,
   emptyMessage = 'まだポストがありません。最初のポストを投稿してみましょう。',
@@ -20,6 +23,9 @@ export function Timeline({
   posts: Post[]
   base: string
   fresh?: Set<string>
+  mentionNames?: readonly string[]
+  replyTargetId?: string | null
+  renderReply?: (post: Post, meta: { line?: 'above' | 'both' }) => ReactNode
   onReply?: (post: Post) => void
   onAuthorClick?: (name: string) => void
   emptyMessage?: string
@@ -58,6 +64,7 @@ export function Timeline({
         const hasMore = hiddenCount > 0
         const isExpanded = hasMore && expanded.has(r.id)
         const visibleReplies = isExpanded ? allReplies : shown
+        const replyingToRoot = replyTargetId === r.id
         return (
           <div className="tgroup" key={r.id}>
             <PostRow
@@ -66,28 +73,38 @@ export function Timeline({
               parent={r.reply_to ? byId.get(r.reply_to) : null}
               replyCount={total}
               index={i++}
-              line={visibleReplies.length ? 'below' : undefined}
+              line={visibleReplies.length || replyingToRoot ? 'below' : undefined}
               fresh={fresh?.has(r.id)}
+              replying={replyingToRoot}
+              mentionNames={mentionNames}
               onReply={onReply}
               onAuthorClick={onAuthorClick}
             />
+            {replyingToRoot &&
+              renderReply?.(r, { line: visibleReplies.length || hasMore ? 'both' : 'above' })}
             {visibleReplies.map((k, j) => {
               const prevId = j === 0 ? r.id : visibleReplies[j - 1].id
               const direct = k.reply_to === prevId
+              const replyingToK = replyTargetId === k.id
+              const hasNext = j < visibleReplies.length - 1 || hasMore
               return (
-                <PostRow
-                  key={k.id}
-                  post={k}
-                  base={base}
-                  parent={k.reply_to ? byId.get(k.reply_to) : null}
-                  replyCount={replies.get(k.id) ?? 0}
-                  index={i++}
-                  line={j < visibleReplies.length - 1 || hasMore ? 'both' : 'above'}
-                  fresh={fresh?.has(k.id)}
-                  hideReplyTo={direct}
-                  onReply={onReply}
-                  onAuthorClick={onAuthorClick}
-                />
+                <Fragment key={k.id}>
+                  <PostRow
+                    post={k}
+                    base={base}
+                    parent={k.reply_to ? byId.get(k.reply_to) : null}
+                    replyCount={replies.get(k.id) ?? 0}
+                    index={i++}
+                    line={hasNext || replyingToK ? 'both' : 'above'}
+                    fresh={fresh?.has(k.id)}
+                    hideReplyTo={direct}
+                    replying={replyingToK}
+                    mentionNames={mentionNames}
+                    onReply={onReply}
+                    onAuthorClick={onAuthorClick}
+                  />
+                  {replyingToK && renderReply?.(k, { line: hasNext ? 'both' : 'above' })}
+                </Fragment>
               )
             })}
             {hasMore && (
